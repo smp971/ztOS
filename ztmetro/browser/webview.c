@@ -34,6 +34,7 @@
 #include "zrnmetrocore.h"	/* zmc_gpu_quad, zmc_present, cairo */
 #include "zrnmetrogpu.h"
 #include "linux-dmabuf-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 
 struct imported;
 static struct webview *views;
@@ -84,8 +85,13 @@ struct webview {
 	 * (one screen of GPU fill and a hand-off less a frame) */
 	struct wl_surface *direct_surface;
 	struct wl_subsurface *direct_sub;
+	struct wp_viewport *direct_view;	/* the subsurface cut to the page's box */
 	bool direct_on;		/* a WebKit frame is on the subsurface */
+	bool direct_hidden;	/* put under Superscan's window: something of ours is in the page's place */
+	bool direct_synced;	/* in step with the window while the page is pulled past an end */
 	int direct_x, direct_y;
+	double direct_bw, direct_bh;	/* the frame on it, in points */
+	double direct_src_y, direct_vis_h;	/* the part of it shown */
 	unsigned prepared_rev;	/* the picture's revision already on the GPU */
 	int page_changes;	/* the page script's count of changes to the page */
 	struct wv_delegate d;
@@ -655,6 +661,69 @@ static ZtSync *sync_new(void) {
 }
 
 static ZtSync *the_sync;
+
+/* ---- a step for the app on each of the panel's vblanks ---------------------
+ * On a thread of its own waiting on the same vblank as WebKit's clock, each
+ * vblank handed to the main thread through GLib (whose wakeup is in zmc's
+ * poll, see webview_pump). At most one is waiting to run at a time: a main
+ * thread that falls behind gets the latest, not a queue. */
+static void (*vblank_step)(void);
+static guint vblank_generation;
+static gint vblank_queued;
+static gint64 vblank_us;	/* when the last vblank was, CLOCK_MONOTONIC */
+
+static gboolean vblank_dispatch(gpointer unused) {
+	(void)unused;
+	g_atomic_int_set(&vblank_queued, 0);
+	if (vblank_step) vblank_step();
+	return G_SOURCE_REMOVE;
+}
+
+static gpointer vblank_loop(gpointer data) {
+	guint generation = GPOINTER_TO_UINT(data);
+	while (g_atomic_int_get((gint *)&vblank_generation) == (gint)generation) {
+		drmVBlank vb = { .request = { .type = DRM_VBLANK_RELATIVE, .sequence = 1 } };
+		gint64 at;
+		if (drmWaitVBlank(the_sync->fd, &vb) != 0) {
+			g_usleep(16667);	/* panel off: keep a slow beat */
+			at = g_get_monotonic_time();
+		} else {
+			at = (gint64)vb.reply.tval_sec * 1000000 + vb.reply.tval_usec;
+		}
+		__atomic_store_n(&vblank_us, at, __ATOMIC_RELEASE);
+		if (g_atomic_int_get((gint *)&vblank_generation) == (gint)generation &&
+				g_atomic_int_compare_and_exchange(&vblank_queued, 0, 1)) {
+			/* a source, never g_main_context_invoke: with no thread owning
+			 * the context (webview_pump lets go of it) that would run the
+			 * step here, on this thread, and WebKit is not to be called
+			 * from any thread but the main one */
+			GSource *source = g_idle_source_new();
+			g_source_set_priority(source, G_PRIORITY_HIGH);
+			g_source_set_callback(source, vblank_dispatch, NULL, NULL);
+			g_source_attach(source, NULL);	/* (wakes the main thread's poll) */
+			g_source_unref(source);
+		}
+	}
+	return NULL;
+}
+
+gint64 webview_vblank_us(void) {
+	return __atomic_load_n(&vblank_us, __ATOMIC_ACQUIRE);
+}
+
+bool webview_on_vblank(void (*step)(void)) {
+	if (!the_sync || the_sync->fd < 0) return false;
+	if (step == vblank_step) return true;
+	g_atomic_int_inc((gint *)&vblank_generation);	/* (a thread running ends itself after its wait) */
+	vblank_step = step;
+	if (step) {
+		g_atomic_int_set(&vblank_queued, 0);
+		g_thread_unref(g_thread_new("ztb-step", vblank_loop, GUINT_TO_POINTER(vblank_generation)));
+	}
+	return true;
+}
+
+static ZtSync *the_sync;
 static WPEScreenSyncObserver *screen_sync(WPEScreen *screen) {
 	(void)screen;
 	return the_sync ? g_object_ref(WPE_SCREEN_SYNC_OBSERVER(the_sync)) : NULL;
@@ -678,10 +747,13 @@ static void zt_toplevel_init(ZtToplevel *t) { (void)t; }
 
 static void glib_tick(void);
 
+static bool early_ack(void);
+
 /* ---- direct frames: WebKit's buffers on a subsurface ----------------------- */
 
 static struct wl_subcompositor *direct_subcompositor;
 static struct zwp_linux_dmabuf_v1 *direct_dmabuf;
+static struct wp_viewporter *direct_viewporter;
 static int direct_state;	/* 0 not tried, 1 available, -1 not (ZTB_DIRECT=0, or no protocols) */
 
 static void direct_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t version) {
@@ -690,6 +762,8 @@ static void direct_global(void *data, struct wl_registry *reg, uint32_t name, co
 		direct_subcompositor = wl_registry_bind(reg, name, &wl_subcompositor_interface, 1);
 	else if (strcmp(iface, zwp_linux_dmabuf_v1_interface.name) == 0 && version >= 2)
 		direct_dmabuf = wl_registry_bind(reg, name, &zwp_linux_dmabuf_v1_interface, 2);
+	else if (strcmp(iface, wp_viewporter_interface.name) == 0)
+		direct_viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
 }
 static void direct_global_remove(void *data, struct wl_registry *reg, uint32_t name) { (void)data; (void)reg; (void)name; }
 static const struct wl_registry_listener direct_registry = { direct_global, direct_global_remove };
@@ -702,43 +776,105 @@ static bool direct_available(void) {
 			struct wl_registry *reg = wl_display_get_registry(zmc.display);
 			wl_registry_add_listener(reg, &direct_registry, NULL);
 			wl_display_roundtrip(zmc.display);
-			if (direct_subcompositor && direct_dmabuf) direct_state = 1;
+			/* the viewport too: without it the page cannot be kept inside
+			 * its box, and a subsurface is not clipped to its parent */
+			if (direct_subcompositor && direct_dmabuf && direct_viewporter) direct_state = 1;
 		}
 		fprintf(stderr, "superscan: direct frames %s\n", direct_state > 0 ? "on" : "off");
 	}
 	return direct_state > 0;
 }
 
-/* the shell is done with a frame: WebKit may draw into it again */
+/* the shell is done with a frame: WebKit may draw into it again. The view is
+ * held weakly: a release can come after its tab was closed, and the view
+ * gone with it (a use after free, and Superscan down) */
 static void direct_released(void *data, struct wl_buffer *wl) {
 	(void)wl;
 	WPEBuffer *buffer = data;
-	WPEView *view = g_object_get_data(G_OBJECT(buffer), "ztb-view");
-	if (view) wpe_view_buffer_released(view, buffer);
+	GWeakRef *ref = g_object_get_data(G_OBJECT(buffer), "ztb-view");
+	WPEView *view = ref ? g_weak_ref_get(ref) : NULL;
+	if (view) {
+		wpe_view_buffer_released(view, buffer);
+		g_object_unref(view);
+	}
+}
+static void direct_ref_free(gpointer p) {
+	g_weak_ref_clear(p);
+	g_free(p);
 }
 static const struct wl_buffer_listener direct_buffer_listener = { direct_released };
 
 static void direct_wl_free(gpointer p) { wl_buffer_destroy(p); }
 
-/* the frame as a wl_buffer, made once per WebKit buffer */
+/* The frame as a wl_buffer, asked of the shell once per WebKit buffer and
+ * made when it says so (zwp_linux_buffer_params_v1.create, not create_immed).
+ * With create_immed a DMA-BUF the shell cannot import (its GPU out of memory:
+ * panfrost fails to map the buffer) is a protocol error that disconnects
+ * Superscan; this way the shell answers "failed" and that buffer's frames are
+ * drawn by Superscan itself instead. Until the answer comes the frame is
+ * drawn that way too. */
+struct direct_ask {
+	GWeakRef buffer;
+	struct zwp_linux_buffer_params_v1 *params;
+};
+enum { ASK_NONE, ASK_WAITING, ASK_FAILED };
+
+static void direct_ask_free(struct direct_ask *ask) {
+	zwp_linux_buffer_params_v1_destroy(ask->params);
+	g_weak_ref_clear(&ask->buffer);
+	g_free(ask);
+}
+
+static void direct_created(void *data, struct zwp_linux_buffer_params_v1 *params, struct wl_buffer *wl) {
+	(void)params;
+	struct direct_ask *ask = data;
+	WPEBuffer *buffer = g_weak_ref_get(&ask->buffer);
+	if (buffer) {
+		wl_buffer_add_listener(wl, &direct_buffer_listener, buffer);
+		g_object_set_data_full(G_OBJECT(buffer), "ztb-wl", wl, direct_wl_free);
+		g_object_unref(buffer);
+	} else {
+		wl_buffer_destroy(wl);	/* WebKit let go of it meanwhile */
+	}
+	direct_ask_free(ask);
+}
+
+static void direct_failed(void *data, struct zwp_linux_buffer_params_v1 *params) {
+	(void)params;
+	struct direct_ask *ask = data;
+	WPEBuffer *buffer = g_weak_ref_get(&ask->buffer);
+	if (buffer) {
+		g_object_set_data(G_OBJECT(buffer), "ztb-ask", GINT_TO_POINTER(ASK_FAILED));
+		fprintf(stderr, "superscan: the shell could not take a %dx%d frame; Superscan draws it\n",
+			wpe_buffer_get_width(buffer), wpe_buffer_get_height(buffer));
+		g_object_unref(buffer);
+	}
+	direct_ask_free(ask);
+}
+static const struct zwp_linux_buffer_params_v1_listener direct_ask_listener = { direct_created, direct_failed };
+
 static struct wl_buffer *direct_buffer(WPEView *view, WPEBuffer *buffer) {
 	struct wl_buffer *wl = g_object_get_data(G_OBJECT(buffer), "ztb-wl");
-	if (wl) return wl;
+	if (wl || GPOINTER_TO_INT(g_object_get_data(G_OBJECT(buffer), "ztb-ask")) != ASK_NONE) return wl;
 	WPEBufferDMABuf *d = WPE_BUFFER_DMA_BUF(buffer);
-	struct zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(direct_dmabuf);
+	struct direct_ask *ask = g_new0(struct direct_ask, 1);
+	g_weak_ref_init(&ask->buffer, buffer);
+	ask->params = zwp_linux_dmabuf_v1_create_params(direct_dmabuf);
 	guint64 mod = wpe_buffer_dma_buf_get_modifier(d);
 	int n = (int)wpe_buffer_dma_buf_get_n_planes(d);
 	for (int i = 0; i < n; i++)
-		zwp_linux_buffer_params_v1_add(params, wpe_buffer_dma_buf_get_fd(d, i), (uint32_t)i,
+		zwp_linux_buffer_params_v1_add(ask->params, wpe_buffer_dma_buf_get_fd(d, i), (uint32_t)i,
 			wpe_buffer_dma_buf_get_offset(d, i), wpe_buffer_dma_buf_get_stride(d, i),
 			(uint32_t)(mod >> 32), (uint32_t)(mod & 0xffffffff));
-	wl = zwp_linux_buffer_params_v1_create_immed(params, wpe_buffer_get_width(buffer),
+	zwp_linux_buffer_params_v1_add_listener(ask->params, &direct_ask_listener, ask);
+	zwp_linux_buffer_params_v1_create(ask->params, wpe_buffer_get_width(buffer),
 		wpe_buffer_get_height(buffer), wpe_buffer_dma_buf_get_format(d), 0);
-	zwp_linux_buffer_params_v1_destroy(params);
-	wl_buffer_add_listener(wl, &direct_buffer_listener, buffer);
-	g_object_set_data_full(G_OBJECT(buffer), "ztb-wl", wl, direct_wl_free);
-	g_object_set_data(G_OBJECT(buffer), "ztb-view", view);
-	return wl;
+	wl_display_flush(zmc.display);
+	g_object_set_data(G_OBJECT(buffer), "ztb-ask", GINT_TO_POINTER(ASK_WAITING));
+	GWeakRef *ref = g_new0(GWeakRef, 1);
+	g_weak_ref_init(ref, view);
+	g_object_set_data_full(G_OBJECT(buffer), "ztb-view", ref, direct_ref_free);
+	return NULL;
 }
 
 /* the page goes direct when nothing of Superscan's has to be drawn over it
@@ -747,31 +883,99 @@ static bool direct_wanted(struct webview *wv) {
 	return direct_available() && wv->shown && !wv->paused && !wv->snap_mode;
 }
 
-static void direct_place(struct webview *wv) {
-	int y = wv->y + (int)lround(wv->overscroll);
-	if (wv->direct_sub && (y != wv->direct_y || wv->x != wv->direct_x)) {
+/* Where the page goes, cut to its box. A subsurface is not clipped to its
+ * parent: moved whole, a page pulled down past its top slid over the address
+ * bar below it, and one pulled up past its end over the status bar. The
+ * viewport keeps only the rows that belong in the box. Its cut is the
+ * subsurface's own state and its position the window's: while they change
+ * together (the page pulled past an end) the subsurface is in step with the
+ * window, so both apply with the window's next frame. Returns true if the
+ * subsurface needs a commit of its own for a new cut. */
+static bool direct_place(struct webview *wv) {
+	if (!wv->direct_sub) return false;
+	double dy = round(wv->overscroll);
+	double bw = wv->direct_bw > 0 ? wv->direct_bw : wv->w, bh = wv->direct_bh > 0 ? wv->direct_bh : wv->h;
+	double w = fmin(wv->w, bw);
+	double src_y = dy < 0 ? -dy : 0;	/* pulled up: the first rows go above the box */
+	double vis_h = fmin(wv->h - fabs(dy), bh - src_y);
+	int y = wv->y + (int)(dy > 0 ? dy : 0);
+	bool synced = dy != 0;
+	if (synced != wv->direct_synced) {
+		if (synced) wl_subsurface_set_sync(wv->direct_sub);
+		else wl_subsurface_set_desync(wv->direct_sub);	/* (applies what was held back) */
+		wv->direct_synced = synced;
+	}
+	if (y != wv->direct_y || wv->x != wv->direct_x) {
 		wl_subsurface_set_position(wv->direct_sub, wv->x, y);	/* with the window's next commit */
 		wv->direct_x = wv->x;
 		wv->direct_y = y;
 	}
+	if (w < 1 || vis_h < 1) {	/* pulled all the way out of its box: a point of it */
+		w = 1;
+		vis_h = 1;
+		src_y = 0;
+	}
+	if (src_y == wv->direct_src_y && vis_h == wv->direct_vis_h) return false;
+	wv->direct_src_y = src_y;
+	wv->direct_vis_h = vis_h;
+	wp_viewport_set_source(wv->direct_view, wl_fixed_from_int(0), wl_fixed_from_double(src_y),
+		wl_fixed_from_double(w), wl_fixed_from_double(vis_h));
+	wp_viewport_set_destination(wv->direct_view, (int)w, (int)lround(vis_h));
+	return true;
+}
+
+/* Superscan draws something of its own where the page is (the address being
+ * typed, a menu, another of its pages): the page goes under its window, and
+ * comes back over it the next time it is composited. Both with the window's
+ * next commit, so they change in the same frame. */
+static void direct_stack(struct webview *wv, bool hidden) {
+	if (!wv->direct_sub || wv->direct_hidden == hidden) return;
+	if (hidden) wl_subsurface_place_below(wv->direct_sub, zmc.surface);
+	else wl_subsurface_place_above(wv->direct_sub, zmc.surface);
+	wv->direct_hidden = hidden;
 }
 
 /* a WebKit frame straight to the shell; false if it cannot go that way */
 static bool direct_frame(struct webview *wv, WPEBuffer *buffer) {
 	if (!WPE_IS_BUFFER_DMA_BUF(buffer) || !direct_wanted(wv)) return false;
+	struct wl_buffer *wl = direct_buffer(wv->view, buffer);
+	if (!wl) return false;	/* not the shell's yet (or not at all): Superscan draws it */
 	if (!wv->direct_surface) {
 		wv->direct_surface = wl_compositor_create_surface(zmc.compositor);
 		wv->direct_sub = wl_subcompositor_get_subsurface(direct_subcompositor, wv->direct_surface, zmc.surface);
+		wv->direct_view = wp_viewporter_get_viewport(direct_viewporter, wv->direct_surface);
 		wl_subsurface_set_desync(wv->direct_sub);	/* its frames apply as they come */
+		/* only the page itself takes touches: they come in through the window */
+		struct wl_region *none = wl_compositor_create_region(zmc.compositor);
+		wl_surface_set_input_region(wv->direct_surface, none);
+		wl_region_destroy(none);
 		wv->direct_x = wv->direct_y = -100000;
+		wv->direct_src_y = wv->direct_vis_h = -1;
+		wv->direct_synced = wv->direct_hidden = false;
 	}
-	direct_place(wv);
-	wl_surface_set_buffer_scale(wv->direct_surface, wv->scale > 0 ? wv->scale : 1);
-	wl_surface_attach(wv->direct_surface, direct_buffer(wv->view, buffer), 0, 0);
+	int k = wv->scale > 0 ? wv->scale : 1;
+	wv->direct_bw = wpe_buffer_get_width(buffer) / (double)k;
+	wv->direct_bh = wpe_buffer_get_height(buffer) / (double)k;
+	direct_place(wv);	/* (its cut goes with this commit) */
+	wl_surface_set_buffer_scale(wv->direct_surface, k);
+	wl_surface_attach(wv->direct_surface, wl, 0, 0);
 	wl_surface_damage_buffer(wv->direct_surface, 0, 0, INT32_MAX, INT32_MAX);
 	wl_surface_commit(wv->direct_surface);
 	wl_display_flush(zmc.display);
 	wpe_view_buffer_rendered(wv->view, buffer);	/* WebKit may start the next one now */
+	/* Frames Superscan drew itself before this (the picture scroller's
+	 * fade, a frame before the shell had its buffer) are done with: hand
+	 * them back. Kept, each spell of drawing it ourselves locked another
+	 * buffer for good, and WebKit made new ones: five full-screen frames
+	 * and their depth buffers (135 MB) for one page after a few scrolls. */
+	WPEBuffer *pending = wv->pending, *screen = wv->on_screen;
+	wv->pending = wv->on_screen = NULL;
+	wv->image = NULL;
+	if (pending && pending != buffer) {
+		if (!early_ack()) wpe_view_buffer_rendered(wv->view, pending);
+		if (pending != screen) wpe_view_buffer_released(wv->view, pending);
+	}
+	if (screen && screen != buffer) wpe_view_buffer_released(wv->view, screen);
 	if (!wv->direct_on) {
 		wv->direct_on = true;
 		zmc_present();	/* Superscan's own frame, without the page, and the subsurface's place */
@@ -779,13 +983,27 @@ static bool direct_frame(struct webview *wv, WPEBuffer *buffer) {
 	return true;
 }
 
-/* back to drawing the page ourselves (the picture scroller, a hidden tab) */
+/* back to drawing the page ourselves (the picture scroller, a hidden tab):
+ * the frame goes back to the shell, which hands it back to WebKit */
 static void direct_off(struct webview *wv) {
 	if (!wv->direct_on) return;
 	wv->direct_on = false;
 	wl_surface_attach(wv->direct_surface, NULL, 0, 0);
 	wl_surface_commit(wv->direct_surface);
+	wl_display_flush(zmc.display);
 	zmc_present();
+}
+
+/* the tab is gone: its subsurface with it */
+static void direct_destroy(struct webview *wv) {
+	direct_off(wv);
+	if (wv->direct_view) wp_viewport_destroy(wv->direct_view);
+	if (wv->direct_sub) wl_subsurface_destroy(wv->direct_sub);
+	if (wv->direct_surface) wl_surface_destroy(wv->direct_surface);
+	wv->direct_view = NULL;
+	wv->direct_sub = NULL;
+	wv->direct_surface = NULL;
+	if (zmc.display) wl_display_flush(zmc.display);
 }
 
 /* ZTB_LATE_ACK=1: the old lock-step, a frame acked once it is on screen */
@@ -830,7 +1048,8 @@ static gboolean view_render_buffer(WPEView *view, WPEBuffer *buffer, const WPERe
 		}
 		return TRUE;
 	}
-	if (wv) direct_off(wv);
+	/* (a hidden tab's frame stays put under the window: there is nothing to draw it over) */
+	if (wv && !wv->paused && wv->shown) direct_off(wv);
 	if (getenv("ZTB_TRACE"))
 		fprintf(stderr, "ztb-webkit %.1f %p\n", (g_get_monotonic_time() - last_tick) / 1000.0, (void *)buffer);
 	if (getenv("ZTB_TIMELINE")) fprintf(stderr, "T webkit %.1f\n", g_get_monotonic_time() / 1000.0);
@@ -1128,10 +1347,112 @@ static void tune(WebKitSettings *s) {
 	webkit_settings_set_enable_smooth_scrolling(s, TRUE);
 	webkit_settings_set_enable_html5_local_storage(s, TRUE);
 	webkit_settings_set_enable_html5_database(s, TRUE);
+	/* No back/forward cache: each page kept in it kept its frames too, two
+	 * full-screen buffers and their depth buffers (55 MB at 1440x2464) per
+	 * page, in a web process per site. A few sites in, WebKit held 400 MB of
+	 * GPU memory, and the next page's buffers failed to allocate (GBM out of
+	 * memory): a black page, then Superscan down. Back reloads instead
+	 * (mostly from the HTTP cache). ZTB_PAGE_CACHE=1 for the old way. */
+	webkit_settings_set_enable_page_cache(s, getenv("ZTB_PAGE_CACHE") != NULL);
 	/* a phone user agent, so sites send their mobile pages */
 	webkit_settings_set_user_agent(s,
 		"Mozilla/5.0 (Linux; Android 14; ztOS) AppleWebKit/605.1.15 "
 		"(KHTML, like Gecko) Version/18.0 Mobile Safari/605.1.15 Superscan/1.0");
+	/* an app (zrn-uber) may need a plain mobile Safari agent for its site */
+	if (getenv("ZTB_USER_AGENT")) webkit_settings_set_user_agent(s, getenv("ZTB_USER_AGENT"));
+}
+
+/* ---- geolocation (app mode only) -------------------------------------------
+ * Only when ZTB_GEOLOCATION is set (zrn-uber): pages get the phone's GNSS.
+ * While WebKit wants positions, NMEA is read from ztos-gnss-gate on
+ * 127.0.0.1:10110; the gate powers the GNSS only while a reader is connected,
+ * so the GPS is on only while the page watches the location. */
+static GSocketConnection *geo_conn;
+static GDataInputStream *geo_in;
+static GCancellable *geo_cancel;
+
+static double nmea_deg(const char *v, const char *hemi) {
+	if (!v || !*v) return NAN;
+	double raw = g_ascii_strtod(v, NULL);
+	double deg = floor(raw / 100.0), min = raw - deg * 100.0;
+	double r = deg + min / 60.0;
+	if (hemi && (*hemi == 'S' || *hemi == 'W')) r = -r;
+	return r;
+}
+
+static void geo_read(GObject *src, GAsyncResult *res, gpointer data);
+
+static void geo_next(WebKitGeolocationManager *m) {
+	if (geo_in) g_data_input_stream_read_line_async(geo_in, G_PRIORITY_DEFAULT, geo_cancel, geo_read, m);
+}
+
+static void geo_read(GObject *src, GAsyncResult *res, gpointer data) {
+	WebKitGeolocationManager *m = data;
+	GError *err = NULL;
+	char *line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(src), res, NULL, &err);
+	if (!line) {
+		if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			webkit_geolocation_manager_failed(m, "GNSS stream closed");
+		g_clear_error(&err);
+		return;
+	}
+	/* $..GGA,time,lat,N,lon,E,fix,sats,hdop,alt,... */
+	if (strlen(line) > 6 && !strncmp(line + 3, "GGA", 3)) {
+		char **f = g_strsplit(line, ",", 0);
+		if (g_strv_length(f) > 9 && atoi(f[6]) > 0) {
+			double lat = nmea_deg(f[2], f[3]), lon = nmea_deg(f[4], f[5]);
+			double hdop = g_ascii_strtod(f[8], NULL);
+			if (!isnan(lat) && !isnan(lon)) {
+				WebKitGeolocationPosition *p = webkit_geolocation_position_new(lat, lon,
+					hdop > 0 ? hdop * 5.0 : 20.0);
+				webkit_geolocation_position_set_altitude(p, g_ascii_strtod(f[9], NULL));
+				webkit_geolocation_manager_update_position(m, p);
+				webkit_geolocation_position_free(p);
+			}
+		}
+		g_strfreev(f);
+	}
+	g_free(line);
+	geo_next(m);
+}
+
+static void geo_stop(WebKitGeolocationManager *m, gpointer data) {
+	(void)m; (void)data;
+	if (geo_cancel) { g_cancellable_cancel(geo_cancel); g_clear_object(&geo_cancel); }
+	g_clear_object(&geo_in);
+	if (geo_conn) { g_io_stream_close(G_IO_STREAM(geo_conn), NULL, NULL); g_clear_object(&geo_conn); }
+	fprintf(stderr, "superscan: geolocation off\n");
+}
+
+static gboolean geo_start(WebKitGeolocationManager *m, gpointer data) {
+	(void)data;
+	if (geo_conn) return TRUE;
+	GSocketClient *c = g_socket_client_new();
+	GError *err = NULL;
+	geo_conn = g_socket_client_connect_to_host(c, "127.0.0.1", 10110, NULL, &err);
+	g_object_unref(c);
+	if (!geo_conn) {
+		fprintf(stderr, "superscan: no GNSS gate: %s\n", err ? err->message : "?");
+		g_clear_error(&err);
+		webkit_geolocation_manager_failed(m, "No location service");
+		return TRUE;
+	}
+	geo_in = g_data_input_stream_new(g_io_stream_get_input_stream(G_IO_STREAM(geo_conn)));
+	g_data_input_stream_set_newline_type(geo_in, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+	geo_cancel = g_cancellable_new();
+	fprintf(stderr, "superscan: geolocation on (GNSS gate)\n");
+	geo_next(m);
+	return TRUE;
+}
+
+static gboolean permission_request(WebKitWebView *web, WebKitPermissionRequest *req, gpointer data) {
+	(void)web; (void)data;
+	if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(req)) {
+		if (getenv("ZTB_GEOLOCATION")) webkit_permission_request_allow(req);
+		else webkit_permission_request_deny(req);
+		return TRUE;
+	}
+	return FALSE;
 }
 
 /* ---- the interface -------------------------------------------------------- */
@@ -1262,6 +1583,11 @@ struct webview *webview_create(struct wl_display *display, struct wl_compositor 
 			"memory-pressure-settings", pressure, NULL);
 		webkit_memory_pressure_settings_free(pressure);
 		webkit_web_context_set_cache_model(browser_context, WEBKIT_CACHE_MODEL_WEB_BROWSER);
+		if (getenv("ZTB_GEOLOCATION")) {
+			WebKitGeolocationManager *gm = webkit_web_context_get_geolocation_manager(browser_context);
+			g_signal_connect(gm, "start", G_CALLBACK(geo_start), NULL);
+			g_signal_connect(gm, "stop", G_CALLBACK(geo_stop), NULL);
+		}
 	}
 	WebKitWebContext *context = g_object_ref(browser_context);
 	WebKitSettings *settings = webkit_settings_new();
@@ -1285,6 +1611,7 @@ struct webview *webview_create(struct wl_display *display, struct wl_compositor 
 	g_object_unref(ucm);
 	g_object_set_data(G_OBJECT(wv->web), "superscan-view", wv);
 	g_signal_connect(wv->web, "decide-policy", G_CALLBACK(decide_policy), wv);
+	g_signal_connect(wv->web, "permission-request", G_CALLBACK(permission_request), wv);
 	wv->view = webkit_web_view_get_wpe_view(wv->web);
 	if (wv->view) {
 		if (G_TYPE_CHECK_INSTANCE_TYPE(wv->view, zt_view_get_type())) {
@@ -1348,6 +1675,10 @@ void webview_pause(struct webview *wv, bool hidden) {
 	wv->paused = hidden;
 	if (wv->view) wpe_view_set_visible(wv->view, wv->shown && !hidden);
 	if (hidden) {
+		/* nothing of a hidden tab stays on screen; its last frame stays on
+		 * its subsurface, under the window, for when it is back (WebKit
+		 * does not draw the page again by itself when it is shown) */
+		direct_stack(wv, true);
 		if (wv->view) wpe_view_unmap(wv->view);
 		/* the picture of the page goes: its pixels, the GPU's copy of them,
 		 * and any half-finished capture. The page itself stays where it is. */
@@ -1521,6 +1852,10 @@ void webview_snap_end(struct webview *wv, double position) {
 /* the picture is on screen (moving, or fading into the live page) */
 bool webview_snap_active(struct webview *wv) { return wv && wv->snap_mode; }
 
+void webview_hide(struct webview *wv) {
+	if (wv) direct_stack(wv, true);
+}
+
 void webview_composite(struct webview *wv, int x, int y, int w, int h) {
 	if (!wv) {
 		return;
@@ -1529,7 +1864,11 @@ void webview_composite(struct webview *wv, int x, int y, int w, int h) {
 		if (wv->snap_mode || !wv->shown) {
 			direct_off(wv);	/* the picture scroller draws it from here */
 		} else {
-			direct_place(wv);	/* the page itself is the subsurface's */
+			/* the page itself is the subsurface's; pulled past an end, the
+			 * page's background shows where it was */
+			if (wv->overscroll != 0) zmc_gpu_rect(x, y, w, h, wv->bg_r, wv->bg_g, wv->bg_b);
+			direct_stack(wv, false);
+			if (direct_place(wv)) wl_surface_commit(wv->direct_surface);	/* (held for the window's commit) */
 			return;
 		}
 	}
@@ -1639,6 +1978,7 @@ void webview_pump(void) {
 void webview_destroy(struct webview *wv) {
 	if (!wv) return;
 	webview_pause(wv, true);
+	direct_destroy(wv);
 	struct webview **link = &views;
 	while (*link && *link != wv) link = &(*link)->next;
 	if (*link) *link = wv->next;
