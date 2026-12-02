@@ -1,5 +1,28 @@
 # Note9 functional bring-up
 
+## Phone window blocking shell navigation: 2026-12-02
+
+After the voice-call acceptance, the user reported a shell crash while the
+dialer remained visible. Live inspection found the original compositor process
+still running, greetd active, the modem idle/home/4G and no recent coredump,
+GPU fault or OOM kill. Closing only the idle Phone window restored navigation;
+the user confirmed Start and normal navigation returned without a reboot.
+
+The call-end path assumed the Phone window would unmap after its outro. An
+ordinary Phone window instead returns to its keypad/history and stays mapped,
+leaving the compositor's special call-over-lock input cover in place. The
+shell now remembers the terminal call notification and releases that cover
+once Phone removes its call backdrop and no call remains active. A fresh call
+or emergency dialer resets the end latch; cleanup preserves the screen lock.
+
+Native compilation, backend-cleanup/launch checks and a compiled regression
+against the actual compositor cleanup function passed. A live local fake-call
+test then verified that an ordinary Phone window stays alive while its special
+cover and lock marker are removed. It sent no modem call. Only the graphical
+session was restarted to apply the new binary; CP/audio and the phone boot ID
+were preserved. This fixes a separate shell-window lifecycle bug from the
+earlier modem call-state resurrection.
+
 ## SIM-call audio and teardown acceptance: 2026-12-02
 
 After local hangup, the modem daemon used to recreate an active call after ten

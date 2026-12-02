@@ -124,6 +124,7 @@ separately on the installed application; this image contains no device identitie
 
 - **Graphics:** the installed Mesa/runtime-on compatibility policy is part of the working setup. Holding the GPU active can increase idle power use. A new base/kernel must be accepted with its matched graphics and peripheral configuration.
 - **Audio:** restoring a saved Earpiece route had started a phantom DSP call at boot. The saved-state guard removes that transient control; a microphone failure also no longer kills the playback server. The complete cold-boot path still needs acceptance.
+- **Phone navigation:** an ordinary Phone window used to retain the special call-over-lock input cover after returning to its keypad. The shell now releases it after the call outro while preserving the lock; native and live simulated-call regressions passed.
 - **USB administration:** NCM can stop transferring while the phone and serial console remain responsive. Gadget rebinding recovered this session without a phone reboot; the transport fault still needs investigation.
 - **Cellular:** PIN unlock and registration are separate states. The corrected VSS startup and earpiece/speaker test passed after an earlier failed experiment. Call teardown also keeps the phone usable after hangup. Extended call reliability and independent cold-boot acceptance remain pending. APN changes do not prove the reason for registration refusal.
 - **Browser:** nested web scrolling and heavy/video playback still need work; hardware video decoding is not established.

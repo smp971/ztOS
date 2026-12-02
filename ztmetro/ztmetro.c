@@ -811,6 +811,7 @@ struct zt_server {
 	cairo_surface_t *lock_wall_land;	/* the same photo covering the landscape view (made when wanted) */
 	bool locked;
 	bool call_over_lock;	/* only the phone call may cover the lock */
+	bool call_end_waiting;	/* modem ended; wait for Phone's panels to leave */
 	bool ringing;		/* ztphone: an incoming call is ringing ("ringing on|off") */
 	bool ring_silenced;	/* power has silenced it once: power is its own again */
 
@@ -15585,6 +15586,13 @@ static void call_update(struct zt_server *server, bool again) {
 	}
 	if (!on) {
 		prox_blank_set(server, false);
+		/* The ordinary Phone window stays mapped after its call ends.
+		 * Release its special input/lock cover once the call page is gone,
+		 * in either order of the modem report and the backdrop-off message. */
+		if (server->call_end_waiting && server->call_over_lock &&
+				strcmp(server->bd_app, "ztphone")) {
+			call_end_begin(server, false);
+		}
 	}
 }
 
@@ -16566,6 +16574,7 @@ static void pc_render(struct zt_server *server) {
 static void pc_emergency(struct zt_server *server) {
 	wlr_log(WLR_INFO, "passcode: emergency call (the lock stays locked)");
 	server->call_over_lock = true;
+	server->call_end_waiting = false;
 	run_detached("/bin/sh", "-c", "exec env ZTMETRO_NO_ENTRANCE=1 ztphone --emergency", NULL);
 }
 
@@ -18907,6 +18916,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 			server->call_behind = NULL;	/* (Start) */
 		}
 		server->call_over_lock = true;
+		server->call_end_waiting = false;
 		draw_status(server);
 		char mark_path[256];
 		runtime_file(mark_path, sizeof(mark_path), "ztmetro-call-locked");
@@ -18951,6 +18961,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 		 * panels out and goes (the unmap brings back what it covered) */
 		char fpath[256];
 		unlink(runtime_file(fpath, sizeof(fpath), "ztmetro-fakecall"));
+		server->call_end_waiting = true;
 		if (!call_front(server)) call_end_begin(server, false);
 	} else if (!strcmp(line, "test charging on") || !strcmp(line, "test charging off")) {
 		test_charging = !strcmp(line + 14, "on");	/* (the once-a-second look picks it up) */
@@ -18967,6 +18978,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 				server->bd_key = rgb & 0xffffff;
 			} else if (!strcmp(server->bd_app, app_id)) {
 				server->bd_app[0] = 0;
+				if (!strcmp(app_id, "ztphone")) call_update(server, false);
 			}
 			if (was != (server->bd_app[0] != 0)) {
 				server->call_bd.valid = false;
@@ -18978,6 +18990,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 		/* the phone shows "call ended", flips its panels out and goes: what
 		 * it covered comes back when its window does (the unmap); at once
 		 * when it is not in front */
+		server->call_end_waiting = true;
 		if (!call_front(server)) {
 			call_end_begin(server, false);
 		}
@@ -21018,6 +21031,7 @@ static void call_end_begin(struct zt_server *server, bool close_after) {
 	char mark_path[256];
 	unlink(runtime_file(mark_path, sizeof(mark_path), "ztmetro-call-locked"));
 	server->call_over_lock = false;
+	server->call_end_waiting = false;
 	server->ringing = false;
 	if (ph && close_after) {
 		wlr_xdg_toplevel_send_close(ph->xdg_toplevel);
