@@ -3,6 +3,7 @@
 Run on Linux: python3 devices/samsung-crownlte/tests/test_ial.py
 An on-phone staged module can be selected with CROWN_IAL_MODULE.
 """
+import gzip
 import importlib.util
 import os
 from pathlib import Path
@@ -244,6 +245,27 @@ class AudioTests(unittest.TestCase):
         (self.root / 'dsm_temp').write_text('250')
         self.assertTrue(self.audio.props()['Calibrated'])
         self.assertFalse(self.audio.props()['SpeakerProtection'])
+
+
+class AndroidTests(unittest.TestCase):
+    def test_complete_kernel_support_is_reported(self):
+        with tempfile.TemporaryDirectory() as root:
+            config, filesystems = [Path(root)/name for name in ('config.gz','filesystems')]
+            flags = '\n'.join(('CONFIG_ANDROID_BINDER_IPC=y','CONFIG_ANDROID_BINDERFS=y',
+                              'CONFIG_COMPAT=y','CONFIG_MEMFD_CREATE=y'))
+            config.write_bytes(gzip.compress(flags.encode()))
+            filesystems.write_text('nodev\tbinder\n')
+            with patch.multiple(crown, ANDROID_CONFIG=str(config), ANDROID_FILESYSTEMS=str(filesystems)):
+                android = crown.Android({}, {'android': {'binder': 'binderfs', 'memory_budget_mb': 1600}})
+                self.assertTrue(android.available())
+                self.assertEqual(android.props()['Gralloc'], 'gbm')
+                config.write_bytes(gzip.compress(flags.replace('CONFIG_COMPAT=y','').encode()))
+                self.assertFalse(android.available())
+                self.assertEqual(android.props()['Binder'], 'none')
+
+    def test_missing_kernel_files_do_not_claim_android(self):
+        with patch.multiple(crown, ANDROID_CONFIG='/nonexistent-crown-config', ANDROID_FILESYSTEMS='/nonexistent-crown-filesystems'):
+            self.assertFalse(crown.Android({}, {'android': {'binder': 'binderfs'}}).available())
 
 
 if __name__ == '__main__':

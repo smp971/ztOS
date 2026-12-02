@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""Refuse a mismatched hardware kit before any ABI-dependent module is loaded."""
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+
+METADATA = Path('/usr/local/lib/crownlte/matched-kernel.json')
+
+
+def config_hash(text):
+    canonical = '\n'.join(sorted(line for line in text.splitlines() if line.startswith('CONFIG_'))) + '\n'
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def verify(config, release, metadata, root=Path('/')):
+    if metadata['release'] != release or metadata['config_sha256'] != config_hash(config):
+        raise ValueError('Crown kernel and hardware kit do not match')
+    if not metadata.get('modules'):
+        raise ValueError('Empty hardware kit identity')
+    for rel, digest in metadata['modules'].items():
+        parts = PurePosixPath(rel)
+        if parts.is_absolute() or '..' in parts.parts or not rel.startswith('usr/local/lib/crownlte/') or not rel.endswith('.ko'):
+            raise ValueError('Invalid hardware module path')
+        path = root / rel
+        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError('Hardware module checksum mismatch: ' + path.name)
+
+
+def main():
+    if not METADATA.exists():
+        return 0  # legacy accepted kits have individual peripheral checks
+    info = METADATA.stat()
+    if METADATA.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError('Untrusted hardware kit identity')
+    if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+        raise ValueError('Not a Crown device')
+    verify(gzip.decompress(Path('/proc/config.gz').read_bytes()).decode(), os.uname().release,
+           json.loads(METADATA.read_text()))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except (ValueError, KeyError, OSError) as error:
+        raise SystemExit(str(error))

@@ -1,5 +1,22 @@
 # Note9 functional bring-up
 
+## Waydroid kernel and matched peripheral transition: 2026-12-02
+
+The private CI BOOT from source `06c858d` adds built-in Binder/BinderFS,
+container networking and ARM32 compatibility for vendor services. Fourteen
+hardware modules were rebuilt against its exact generated configuration and
+exported symbols. Kernel/kit configuration and binary checks run before module
+loading, including after rollback. One checkpoint retains the previous BOOT
+and matching kit. BOOT was read back after writing and its read-only protection
+restored. No Android data, EFS, RADIO or RECOVERY partition was rewritten.
+
+The new kernel and all hardware services started; the user confirmed ztOS
+and finger touch. Android 13 then completed boot, acquired a bridge DHCP lease
+and rendered Android Settings with Mali-G72/Panfrost (vendor Mesa 26.0.8).
+The host retains its separate accepted Mesa/runtime-PM policy. Initial Android
+app sizing and physical input did not pass acceptance; this remains active
+bring-up rather than a claim of fully usable Android apps.
+
 ## Rear flashlight through the stock GPIO path: 2026-12-02
 
 The earlier S2MPB02 experiment changed the I2C enable bits but did not produce

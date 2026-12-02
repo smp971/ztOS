@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Note9 interfaces backed by its running Crown drivers and daemons."""
+import gzip
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ from ztos_ial.backends import Backend, NotSupported, read, read_int
 from ztos_ial.backends.generic import Haptics as GenericHaptics
 from ztos_ial.backends.generic import Lights as GenericLights
 from ztos_ial.backends.generic import Sleep as GenericSleep
+from ztos_ial.backends.generic import Android as GenericAndroid
 
 
 class Sleep(GenericSleep):
@@ -318,3 +320,25 @@ class AudioDevice(Backend):
                   for name in ('watchdog_recoveries', 'codec_errors', 'dsp_restarts'))
         return {'SpeakerProtection': False, 'Calibrated': calibrated,
                 'AmpHealthy': healthy, 'Details': details}
+
+
+ANDROID_CONFIG = '/proc/config.gz'
+ANDROID_FILESYSTEMS = '/proc/filesystems'
+
+
+class Android(GenericAndroid):
+    """The manifest cannot make an older, Binder-less kernel Android-capable."""
+    def props(self):
+        props = super().props()
+        try:
+            flags = set(gzip.decompress(Path(ANDROID_CONFIG).read_bytes()).decode().splitlines())
+            filesystems = Path(ANDROID_FILESYSTEMS).read_text()
+            supported = all(flag in flags for flag in ('CONFIG_ANDROID_BINDER_IPC=y',
+                'CONFIG_ANDROID_BINDERFS=y', 'CONFIG_COMPAT=y', 'CONFIG_MEMFD_CREATE=y')) and \
+                any(line.split()[-1:] == ['binder'] for line in filesystems.splitlines())
+        except (OSError, EOFError):
+            supported = False
+        props['Enabled'] = props['Enabled'] and supported
+        if not props['Enabled']:
+            props['Binder'] = 'none'
+        return props

@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+"""systemd ExecCondition: Android requires both Binder and a matching Crown kit."""
+import gzip
+from pathlib import Path
+import subprocess
+
+
+def ready(config, filesystems):
+    flags = set(config.splitlines())
+    return all(flag in flags for flag in ('CONFIG_ANDROID_BINDER_IPC=y',
+        'CONFIG_ANDROID_BINDERFS=y', 'CONFIG_COMPAT=y', 'CONFIG_MEMFD_CREATE=y')) and \
+        any(line.split()[-1:] == ['binder'] for line in filesystems.splitlines())
+
+
+if __name__ == '__main__':
+    try:
+        valid = ready(gzip.decompress(Path('/proc/config.gz').read_bytes()).decode(),
+                      Path('/proc/filesystems').read_text())
+        if valid:
+            valid = subprocess.run(['/usr/local/sbin/crown-kernel-match'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        raise SystemExit(0 if valid else 1)
+    except OSError:
+        raise SystemExit(1)

@@ -49,11 +49,13 @@ module = "/vendor/ztos/ial/crownlte.py"
 backend = "vendor"
 module = "/vendor/ztos/ial/crownlte.py"
 [ial.Android1]
-backend = "none"
+backend = "vendor"
+module = "/vendor/ztos/ial/crownlte.py"
 
 [android]
-binder = "none"
-memory_budget_mb = 0
+binder = "binderfs"
+gralloc = "gbm"
+memory_budget_mb = 1600
 
 [boot]
 usb_gadget_udc = "10c00000.usb"

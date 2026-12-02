@@ -92,6 +92,7 @@ case $1 in
         ;;
     prepare)
         [[ $# == 1 ]] || exit 2
+        rm -f /run/ztos-waydroid-boot-ready
         systemctl start waydroid-container.service
         thaw
         display on
@@ -228,6 +229,7 @@ case $1 in
                timeout 3 lxc-attach "${lxc_args[@]}" -- /system/bin/service check waydroidplatform 2>/dev/null | grep -q ': found$'; then
                 settings
                 /usr/local/libexec/ztos-waydroid-audio
+                install -m644 /dev/null /run/ztos-waydroid-boot-ready
                 exit 0
             fi
             sleep 1

@@ -25,7 +25,7 @@ Status updated **2 December 2026**.
 
 | Component | State | What has been confirmed / what remains |
 |---|---|---|
-| Boot and interface | Works | Kernel `7.1.0-ztos-crownlte-rescue` #16, ztMETRO and native apps; interface and touch physically confirmed after updates. |
+| Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed after the matched 14-module update. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |
 | USB administration | Works | CDC-NCM network/DHCP, SSH and USB serial console. |
@@ -46,7 +46,8 @@ Status updated **2 December 2026**.
 | microSD | Not usable yet | A private driver experiment detects the inserted card, but data reads time out. The experiment is unloaded; no card mount or formatting was performed. |
 | Rear flashlight | Works, startup validation pending | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. Installed in the persistent kit with exact kernel/module identity checks. |
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
-| Suspend / Waydroid / dual boot menu | Not ready | Deep sleep, the matching Binder/Android kernel integration and an interactive boot selector remain separate tasks. |
+| Waydroid | Bring-up | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP and Panfrost/GLES. Android Settings reaches the shell; window sizing and physical Android touch acceptance are still being corrected. |
+| Suspend / dual boot menu | Not ready | Deep sleep and an interactive boot selector remain separate tasks. |
 
 ## SIM Toolkit
 
