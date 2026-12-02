@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Android
+Comment=Installed Android applications
+Exec=/usr/local/lib/ztos/apps/com.zerone.androidfolder
+Icon=com.zerone.androidfolder
+Terminal=false
+Categories=Utility;
+StartupNotify=true

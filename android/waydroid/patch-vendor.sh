@@ -9,10 +9,20 @@ images=/usr/share/waydroid-extra/images
 }
 python3 - <<'PYCONFIG'
 import configparser
+from pathlib import Path
+import tomllib
 config = configparser.ConfigParser()
 config.read('/var/lib/waydroid/waydroid.cfg')
-if config.get('properties', 'persist.waydroid.width', fallback='') != '360' or config.get('properties', 'persist.waydroid.height', fallback='') != '672':
-    raise SystemExit('Composer hotplug fix requires fixed 360x672 logical geometry.')
+geometry = (config.get('properties', 'persist.waydroid.width', fallback=''),
+            config.get('properties', 'persist.waydroid.height', fallback=''))
+allowed = {('360', '672')}
+manifest = Path('/vendor/ztos/manifest.toml')
+if manifest.is_file() and tomllib.loads(manifest.read_text()).get('device', {}).get('codename') == 'samsung-crownlte':
+    # Accepted Note9 compact portrait app area, with the host at scale 3.5.
+    # The guarded binary patch disables hotplug, independently of dimensions.
+    allowed.add(('411', '777'))
+if geometry not in allowed:
+    raise SystemExit('Composer hotplug fix requires an accepted fixed logical geometry.')
 PYCONFIG
 cp -an --reflink=auto --sparse=always "$images/vendor.img" "$images/vendor.img.stock"
 work=$(mktemp -d "$images/.vendor.XXXXXX")

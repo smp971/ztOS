@@ -156,7 +156,7 @@ def build_apps(stage: Path, arch: str = "aarch64", target: str = ""):
     from ztos_sdk import cli as sdk
     projects = [OS / "apps" / "welcome", ROOT / "apps" / "music"]
     if target == 'crownlte':
-        projects.append(ROOT / 'apps' / 'sim-toolkit')
+        projects.extend(ROOT / 'apps' / name for name in ('sim-toolkit', 'android-folder'))
     for project in projects:
         p = sdk.find_project(str(project))
         python = "%d.%d" % sys.version_info[:2]

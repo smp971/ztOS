@@ -33,9 +33,15 @@ python3 - "$here/waydroid.cfg" <<'PY'
 import configparser
 import os
 import sys
+from pathlib import Path
+import tomllib
 path = '/var/lib/waydroid/waydroid.cfg'
 config = configparser.ConfigParser()
 config.read(path)
+manifest = Path('/vendor/ztos/manifest.toml')
+crown = manifest.is_file() and tomllib.loads(manifest.read_text()).get('device', {}).get('codename') == 'samsung-crownlte'
+accepted_crown_size = crown and (config.get('properties', 'persist.waydroid.width', fallback=''),
+    config.get('properties', 'persist.waydroid.height', fallback='')) == ('411', '777')
 new = configparser.ConfigParser()
 new.read(sys.argv[1])
 # the ARM64 image's own ABI and names: not for another architecture's image
@@ -49,6 +55,13 @@ for section in new.sections():
         if os.uname().machine != 'aarch64' and key in arm_only:
             continue
         config[section][key] = value
+if accepted_crown_size:
+    # Reinstalling the recipe must preserve the physically accepted Note9
+    # compact portrait size instead of reintroducing the S9-sized window.
+    config['properties']['persist.waydroid.width'] = '411'
+    config['properties']['persist.waydroid.height'] = '777'
+if crown:
+    config['properties']['ro.product.model_for_attestation'] = 'Samsung Galaxy Note9 (SM-N960F)'
 with open(path + '.ztos-new', 'w') as output:
     config.write(output)
 os.chmod(path + '.ztos-new', 0o644)

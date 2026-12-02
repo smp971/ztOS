@@ -13,9 +13,17 @@ restored. No Android data, EFS, RADIO or RECOVERY partition was rewritten.
 The new kernel and all hardware services started; the user confirmed ztOS
 and finger touch. Android 13 then completed boot, acquired a bridge DHCP lease
 and rendered Android Settings with Mali-G72/Panfrost (vendor Mesa 26.0.8).
-The host retains its separate accepted Mesa/runtime-PM policy. Initial Android
-app sizing and physical input did not pass acceptance; this remains active
-bring-up rather than a claim of fully usable Android apps.
+The host retains its separate accepted Mesa/runtime-PM policy. The initial S9
+360x672 logical size left the Android window undersized and touch unusable.
+Fixed 411x777 logical geometry matches the Note9 compact portrait app area at
+host scale 3.5 (1438x2719 Android pixels). After restarting only the Android
+session, the user confirmed that Android Settings works. Android IP traffic
+and DNS were verified independently. Dynamic resize, rotation, arbitrary apps,
+Android camera/calls and protected media are not accepted by this test.
+
+The SDK Android folder exposes the installed launcher catalogue separately
+from the host's flat native-app list. The privileged readiness helper creates
+the boot-ready marker; the user boot service cannot write directly into /run.
 
 ## Rear flashlight through the stock GPIO path: 2026-12-02
 

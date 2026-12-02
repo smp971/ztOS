@@ -1,0 +1,13 @@
+[app]
+id = "com.zerone.androidfolder"
+name = "Android"
+caps = "ANDROID"
+version = "0.1.0"
+entry = "main.py"
+icon = "icon.svg"
+description = "Folder of installed Waydroid applications"
+requires = []
+performance = "normal"
+
+[build]
+dependencies = []

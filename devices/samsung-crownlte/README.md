@@ -44,10 +44,23 @@ Status updated **2 December 2026**.
 | Battery and charging | Partial | Gauge reporting and requested 1 A current limits tested. Suspend, idle consumption and continuous thermal behavior need more validation. |
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
 | microSD | Not usable yet | A private driver experiment detects the inserted card, but data reads time out. The experiment is unloaded; no card mount or formatting was performed. |
-| Rear flashlight | Works, startup validation pending | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. Installed in the persistent kit with exact kernel/module identity checks. |
+| Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
-| Waydroid | Bring-up | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP and Panfrost/GLES. Android Settings reaches the shell; window sizing and physical Android touch acceptance are still being corrected. |
+| Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
 | Suspend / dual boot menu | Not ready | Deep sleep and an interactive boot selector remain separate tasks. |
+
+## Android applications
+
+**Start → Android** opens an SDK folder containing the Waydroid launcher
+shortcuts, including Android Settings and Files. The list refreshes when
+Android apps are installed or removed. Launches use the existing readiness and
+visible-window checks. The folder is also included in new Crown base builds.
+
+The accepted setup uses fixed **411 × 777 logical points**, matching the
+Note9's **compact** portrait app area at host scale 3.5. The guarded composer
+patch accepts this Crown geometry; reinstalling the recipe preserves it.
+Changing display size or rotating Android windows still requires validation.
+The current image is ARM64 Android 13 VANILLA; Google Play is not installed.
 
 ## SIM Toolkit
 
@@ -104,7 +117,7 @@ the next queued request.
 
 | Output | What it contains |
 |---|---|
-| `crownlte-root.img.gz` | Compressed 10 GiB Arch Linux ARM / ztOS base image, including the Crown default SIM Toolkit app. |
+| `crownlte-root.img.gz` | Compressed 10 GiB Arch Linux ARM / ztOS base image, including SIM Toolkit and the Android folder. |
 | `SHA256SUMS`, `BUILD-INFO.json` | File checksums, source commit, version, Arch input identity and the precise build scope. |
 | `crownlte-ci.img` | Private experimental BOOT with radios stage, persistent-state support and recovery fallback. |
 | BOOT config, DTB and verification report | Kernel configuration and structural checks against the private Crown references. |
