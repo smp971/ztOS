@@ -81,6 +81,8 @@ static struct state now = { "?", "", -1, 0, 0, 0, -1, -1, -1, false, false, fals
 static struct state written;
 static bool written_once;
 static char call_result[16];
+/* Local teardown and modem acknowledgement are independent. */
+static bool call_end_pending;
 
 static const char *reg_name(int reg)
 {
@@ -163,6 +165,7 @@ static void publish(void)
 	if (bars <= 0 && (reg == 1 || reg == 5))
 		bars = 3;
 	fprintf(f, "call_result=%s\n", call_result);
+	fprintf(f, "call_end_pending=%d\n", call_end_pending);
 	fprintf(f, "pin_interface=1\npin_pending=%d\npin_result=%s\n", pin_pending, pin_result);
 	fprintf(f, "pin_settings=1\npin_enabled=%d\npin_operation=%s\n", pin_enabled, pin_operation);
 	fprintf(f, "pin_request=%lu\n", pin_request);
@@ -767,14 +770,14 @@ static bool call_answering;
  * "incoming" screen with the ringtone on top of the call (2026-10-30). The
  * modem's own report says when it is answered: call_connected. */
 static bool call_dialled, call_connected;
-/* A terminal CP event wins over late AT lists until a new call starts. */
+/* Any terminal event/local hangup wins over late AT lists until a new call. */
 static bool call_released_by_cp;
 static int empty_lists;	/* AT+CLCC answered with no call, in a row */
 static long fake_until;
 /* Hang-up, as the person sees it, is at once: the call is over here and the
  * modem is told, while the list goes on being asked until it agrees. Until then
- * what it says about that call changes nothing; if it never agrees, the call
- * comes back on screen rather than running on unseen. */
+ * what it says about that call changes nothing. A missing acknowledgement is
+ * reported separately: it must never re-enable call audio or proximity. */
 #define RELEASE_GIVE_UP_MS	10000
 static long release_since, release_again_at, release_next_poll;
 /* What was said of the call let go may still be arriving when the next one
@@ -782,7 +785,7 @@ static long release_since, release_again_at, release_next_poll;
 static long stale_end_until;
 /* A ring this long after the hang-up is a call, new or not let go. */
 #define RELEASE_RING_MS		4000
-static bool release_saw_call;
+static bool release_warned;
 
 
 /*
@@ -802,14 +805,14 @@ static void ipc_send(int main_cmd, int sub, int type, const unsigned char *data,
 static void call_audio(int route)
 {
 	static const char *names[] = { "Off", "Earpiece", "Speaker" };
-	char cmd[96];
+	char cmd[160];
 
 	if (route == call_audio_route)
 		return;
 	if (route) {
 		unsigned char on = 1, path[2] = { route == 2 ? 6 : 1, 0 };
 		unsigned char volume[2] = { route == 2 ? 0x11 : 0x01, 4 };
-		snprintf(cmd, sizeof(cmd), "amixer -q -c0 cset name='Voice Call' %s", names[route]);
+		snprintf(cmd, sizeof(cmd), "timeout -k 1 4 amixer -q -c ZrnAbox cset name='Voice Call' %s", names[route]);
 		if (system(cmd))
 			fprintf(stderr, "ztoscorenetworkingd: %s: failed\n", cmd);
 		if (!call_audio_route) {
@@ -824,7 +827,7 @@ static void call_audio(int route)
 	} else {
 		unsigned char off = 0;
 		ipc_send(0x09, 0x09, 1, &off, 1);
-		snprintf(cmd, sizeof(cmd), "amixer -q -c0 cset name='Voice Call' %s", names[route]);
+		snprintf(cmd, sizeof(cmd), "timeout -k 1 4 amixer -q -c ZrnAbox cset name='Voice Call' %s", names[route]);
 		if (system(cmd))
 			fprintf(stderr, "ztoscorenetworkingd: %s: failed\n", cmd);
 	}
@@ -852,6 +855,8 @@ static void call_set(const char *state, const char *number)
 		/* over: an answer pending from this call must not outlive it, or the next
 		 * call's RING is taken for this one's and never shown (2026-11-21) */
 		call_answering = false;
+		call_released_by_cp = !fake_call;
+		call_connected = false;
 		/* over: into the log */
 		if (!call_result[0]) snprintf(call_result, sizeof(call_result), "ended");
 		tell_shell("call_screen end\n");
@@ -882,6 +887,18 @@ static void release_done(const char *how)
 	if (release_since)
 		fprintf(stderr, "ztoscorenetworkingd: hangup: modem done after %ld ms (%s)\n", ms() - release_since, how);
 	release_since = 0;
+	call_end_pending = false;
+	release_warned = false;
+	written_once = false;
+	/* A queued release belongs to the old call, never the next one. */
+	int keep = 0;
+	for (int i = 0; i < q_len; i++) {
+		char *entry = queue[(q_head + i) % MAX_QUEUE];
+		if (!strcmp(entry, "ATH") || !strcmp(entry, "AT+CHLD=1")) continue;
+		if (keep != i) memcpy(queue[(q_head + keep) % MAX_QUEUE], entry, sizeof(queue[0]));
+		keep++;
+	}
+	q_len = keep;
 }
 
 static void on_line(char *l)
@@ -906,6 +923,7 @@ static void on_line(char *l)
 			return;
 		}
 		release_done(l);
+		call_released_by_cp = !fake_call;
 		snprintf(call_result, sizeof(call_result), "%s", !strcmp(l, "BUSY") ? "busy" : "drop");
 		call_set("", "");
 		if (busy && (!strncmp(sent, "ATD", 3) || !strncmp(sent, "ATA", 3)))
@@ -928,10 +946,9 @@ static void on_line(char *l)
 		if (!strncmp(sent, "AT+CLCC", 7) && !strcmp(l, "OK")) {
 			/* the list is empty twice running: it is over (once may be a late
 			 * OK, to an ATA, taken for the list's) */
-			if (release_since && !call_seen)
-				release_done("list empty");
-			release_saw_call = call_seen;
 			empty_lists = call_seen ? 0 : empty_lists + 1;
+			if (release_since && empty_lists >= 2)
+				release_done("two empty lists");
 			if (!fake_call && empty_lists >= 2 && now.call[0])
 				call_set("", "");
 			call_seen = false;
@@ -1045,6 +1062,10 @@ static void on_line(char *l)
 	} else if (release_since && !now.call[0] && !strncmp(l, "+CLCC:", 6)) {
 		call_seen = true;
 	} else if (!strcmp(l, "RING") || !strncmp(l, "+CRING", 6)) {
+		if (release_since) {
+			stale_end_until = ms() + RELEASE_GIVE_UP_MS;
+			release_done("new incoming call");
+		}
 		call_released_by_cp = false;
 		if (strcmp(now.call, "incoming"))
 			fprintf(stderr, "ztoscorenetworkingd: modem: %s\n", l);
@@ -1972,7 +1993,8 @@ static void ipc_message(int main_cmd, int sub, int type, int mseq, const unsigne
 	if (main_cmd == 0x01 && sub == 0x01) {
 		/* the modem has (re)started: whatever was up is not any more */
 		fprintf(stderr, "ztoscorenetworkingd: the modem started\n");
-		release_since = stale_end_until = 0;
+		release_done("modem restarted");
+		stale_end_until = 0;
 		call_released_by_cp = false;
 		call_connected = false;
 		call_set("", "");
@@ -1993,7 +2015,7 @@ static void ipc_message(int main_cmd, int sub, int type, int mseq, const unsigne
 	} else if (main_cmd == 0x02 && sub == 0x05 && type == 3 && len >= 4) {
 		/* A call's state, as seen on real calls: byte 3 is 1 setting up, 3
 		 * connected, 4 released. */
-		if (data[3] == 1) {
+		if (data[3] == 1 && now.call[0] && !release_since) {
 			call_released_by_cp = false;
 		} else if (data[3] == 3 && !call_released_by_cp) {
 			call_connected = true;
@@ -2110,6 +2132,32 @@ static void release_send(void)
 	next_at();
 }
 
+/* Kept outside the poll loop so late lists and release timeouts can be tested
+ * together without a modem, a mixer or wall-clock sleeps. */
+static void release_tick(long t)
+{
+	if (release_since && now.call[0]) {
+		release_done("new call");
+		return;
+	}
+	if (!release_since)
+		return;
+	if (t - release_since >= RELEASE_GIVE_UP_MS) {
+		if (!release_warned) {
+			release_warned = true;
+			fprintf(stderr, "ztoscorenetworkingd: hangup: acknowledgement pending; local call remains ended\n");
+			tell_shell("notify Phone|Call release pending|Hang-up requested; modem acknowledgement is delayed.\n");
+		}
+	} else if (t >= release_again_at) {
+		release_send();
+		release_again_at = t + 3000;
+	}
+	if (!busy && !q_len && t >= release_next_poll) {
+		queue_at("AT+CLCC");
+		release_next_poll = t + (release_warned ? 5000 : 400);
+	}
+}
+
 static void ipc_readable(void)
 {
 	static unsigned char buf[8192];
@@ -2205,7 +2253,7 @@ static void command(char *l)
 			if (release_since) {
 				/* the last one's end is not waited for any more */
 				stale_end_until = ms() + RELEASE_GIVE_UP_MS;
-				release_since = 0;
+				release_done("new outgoing call");
 			}
 			call_released_by_cp = false;
 			call_set("dialing", number);
@@ -2222,13 +2270,16 @@ static void command(char *l)
 			/* The modem took 02 03 without answering and the call went on:
 			 * ATH (like ATA, not waited for) and AT+CHLD=1 (release the
 			 * active call) after it, ahead of whatever else is waiting. */
-			if (!now.call[0]) return;
+			if (!now.call[0] && !call_end_pending) return;
 			fprintf(stderr, "ztoscorenetworkingd: hangup: ipc call release, ATH, AT+CHLD=1\n");
 			release_send();
 			release_since = ms();
 			release_again_at = ms() + 1500;
 			release_next_poll = ms() + 300;
-			release_saw_call = true;
+			call_end_pending = true;
+			release_warned = false;
+			call_released_by_cp = true;
+			written_once = false;
 			call_set("", "");
 			return;
 		}
@@ -2245,6 +2296,7 @@ static void command(char *l)
 		if (strchr("0123456789*#", l[5]) && l[5] && !strcmp(now.call, "active"))
 			queue_at("AT+VTS=%c", l[5]);
 	} else if (!strcmp(l, "answer")) {
+		if (strcmp(now.call, "incoming")) return;
 		call_released_by_cp = false;
 		call_answering = true;
 		queue_at("ATA");
@@ -2505,6 +2557,30 @@ static void nl_readable(void)
 
 /* ---- the loop ------------------------------------------------------------ */
 
+/* A dead FMT/AT channel cannot confirm an old call or registration. Exit
+ * after publishing this state; the service can reopen after modem recovery.
+ * Ignoring POLLHUP here spun continuously on a crashed modem. */
+static void modem_lost(void)
+{
+	release_done("modem link lost");
+	call_released_by_cp = true;
+	if (now.call[0]) snprintf(call_result, sizeof(call_result), "drop");
+	snprintf(now.sim, sizeof(now.sim), "?");
+	now.operator[0] = 0;
+	now.bars = 0;
+	now.cs_reg = now.ps_reg = now.eps_reg = 0;
+	now.cs_act = now.ps_act = now.eps_act = -1;
+	now.data = false;
+	now.ip[0] = 0;
+	ctx_up = false;
+	snprintf(now.ipc, sizeof(now.ipc), "offline");
+	if (pin_pending) {
+		pin_pending = false;
+		snprintf(pin_result, sizeof(pin_result), "modem-lost");
+	}
+	call_set("", "");
+}
+
 /* what the modem forgets when it restarts: sent at the start and again at
  * every "modem started" */
 static void at_setup(void)
@@ -2677,27 +2753,7 @@ int main(int argc, char **argv)
 				}
 			}
 		}
-		if (release_since && now.call[0]) {
-			/* a call came in meanwhile: asking again would end that one */
-			fprintf(stderr, "ztoscorenetworkingd: hangup: a new call; no more asking\n");
-			release_since = 0;
-		}
-		if (release_since) {
-			long t = ms();
-			if (t - release_since >= RELEASE_GIVE_UP_MS) {
-				fprintf(stderr, "ztoscorenetworkingd: hangup: the modem still lists the call\n");
-				release_since = 0;
-				if (release_saw_call && !now.call[0])
-					call_set("active", "");
-			} else if (t >= release_again_at) {
-				release_send();
-				release_again_at = t + 3000;
-			}
-			if (release_since && !busy && !q_len && t >= release_next_poll) {
-				queue_at("AT+CLCC");
-				release_next_poll = t + 400;
-			}
-		}
+		release_tick(ms());
 		next_at();
 		long wait = next_poll - ms();
 		if (release_since && wait > 100)
@@ -2707,7 +2763,8 @@ int main(int argc, char **argv)
 			static long diag_at;
 			if (!fake_call && call_audio_route && ms() >= diag_at) {
 				char diag[320] = "";
-				FILE *f = fopen("/sys/module/snd_zrn_abox/parameters/call_diag", "r");
+				FILE *f = fopen("/sys/module/snd_crown_abox/parameters/call_diag", "r");
+				if (!f) f = fopen("/sys/module/snd_zrn_abox/parameters/call_diag", "r");
 				if (f) {
 					if (fgets(diag, sizeof(diag), f))
 						fprintf(stderr, "ztoscorenetworkingd: call path: %s", diag);
@@ -2735,6 +2792,11 @@ int main(int argc, char **argv)
 			wait = 0;
 		if (poll(fds, 5, (int)wait) < 0 && errno != EINTR)
 			break;
+		if ((fds[0].revents | fds[2].revents | fds[3].revents) & (POLLHUP | POLLERR | POLLNVAL)) {
+			fprintf(stderr, "ztoscorenetworkingd: modem channel lost; clearing call and registration before restart\n");
+			modem_lost();
+			break;
+		}
 		if (fds[0].revents & POLLIN)
 			at_readable();
 		if (fds[1].revents & POLLIN)

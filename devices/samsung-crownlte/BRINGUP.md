@@ -1,5 +1,30 @@
 # Note9 functional bring-up
 
+## Call teardown and voice experiment: 2026-12-02
+
+After local hangup, the modem daemon used to recreate an active call after ten
+seconds if it had seen a nonempty call list. That re-enabled proximity and
+locked out touch even though the user had ended the call. Local/remote terminal
+events now suppress late lists until a fresh dial/ring. Modem acknowledgement
+is a separate `call_end_pending` state and never reactivates audio/proximity.
+Unsent release commands are removed before a new call; two complete empty
+lists confirm release. Mixer commands use the stable card name and a timeout.
+Offline native regressions cover a minute of stale lists and new-call races.
+
+The user confirmed that the real SIM-call test no longer blocked the phone
+after hangup. Two-way call audio did **not** pass. A matched experimental ABOX
+module added the maintained upstream VSS parameter map, call microphone path
+and diagnostics while preserving Crown revision-B amplifier translation. Local
+route switches returned to Off without codec errors, but the live call had no
+voice DMA activity and the CP entered `CRASH_EXIT` after switching to speaker.
+This establishes a failed experiment, not the cause of the CP crash.
+
+The accepted media driver (`cp_vss=0`) was restored and only the modem was
+rebooted; ONLINE / SIM ready / home / 4G / data preference enabled returned.
+Experimental voice remains unaccepted. A further daemon correction treats
+POLLHUP/POLLERR as modem loss, clears stale call/network state and exits,
+avoiding the continuous poll/log loop observed while the CP was crashed.
+
 ## Waydroid kernel and matched peripheral transition: 2026-12-02
 
 The private CI BOOT from source `06c858d` adds built-in Binder/BinderFS,

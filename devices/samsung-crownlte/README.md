@@ -100,7 +100,7 @@ separately on the installed application; this image contains no device identitie
 
 - **Graphics:** the installed Mesa/runtime-on compatibility policy is part of the working setup. Holding the GPU active can increase idle power use. A new base/kernel must be accepted with its matched graphics and peripheral configuration.
 - **Audio:** restoring a saved Earpiece route had started a phantom DSP call at boot. The saved-state guard removes that transient control; a microphone failure also no longer kills the playback server. The complete cold-boot path still needs acceptance.
-- **Cellular:** PIN unlock and network registration are separate states. A ready SIM can still be searching or refused by the network. APN changes do not prove the reason for a registration refusal.
+- **Cellular:** PIN unlock and registration are separate states. Call teardown now keeps a hung-up call ended despite late lists; the user confirmed that the phone no longer blocks after hangup. Two-way voice is still unvalidated; a VSS experiment failed and the media-only driver was restored. APN changes do not prove the reason for registration refusal.
 - **Browser:** nested web scrolling and heavy/video playback still need work; hardware video decoding is not established.
 - **Sensor hub:** live streams after a recovery-to-system cycle do not establish independent cold-start reliability.
 - **microSD:** no mount path is available yet. FAT/ext4 are built into the installed kernel; exFAT was built/loaded experimentally, without a successful card mount. NTFS support is not provided.
