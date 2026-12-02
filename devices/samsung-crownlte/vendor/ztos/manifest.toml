@@ -41,7 +41,8 @@ torch = "white:torch"
 backend = "vendor"
 module = "/vendor/ztos/ial/crownlte.py"
 [ial.CallAudio1]
-backend = "none"
+backend = "vendor"
+module = "/vendor/ztos/ial/crownlte.py"
 [ial.AudioDevice1]
 backend = "vendor"
 module = "/vendor/ztos/ial/crownlte.py"

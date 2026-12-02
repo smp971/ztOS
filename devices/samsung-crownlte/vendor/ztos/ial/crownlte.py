@@ -50,6 +50,7 @@ MODEM_CTL = '/run/ztoscorenetworking.ctl'
 MODEM_STATE = '/sys/devices/platform/10000.mif_pdata/modem_state'
 ABOX = '/sys/module/snd_crown_abox/parameters'
 AUDIO_PCM = '/dev/snd/pcmC0D0p'
+VOICE_READY = '/run/crown-voice-ready'
 SENSOR_READY = '/sys/class/sec/sensorhub/ready'
 SENSOR_ROOT = '/run/ztoscsf-sensors'
 SENSOR_CTL = '/run/ztoscsf-sensord.ctl'
@@ -292,8 +293,38 @@ class Modem(Backend):
         tell(f'smse {number} {escaped}')
 
 
+class CallAudio(Backend):
+    """Accepted handset/speaker routes through the same broker as Phone."""
+    interface = 'CallAudio1'
+    poll_s = 1
+
+    def available(self):
+        return Path(VOICE_READY).is_file() and read(MODEM_STATE, '') == 'ONLINE' and \
+            read(Path(ABOX)/'cp_vss', '') == 'Y' and read(Path(ABOX)/'crown_voice_ready', '') == '1'
+
+    def props(self):
+        fields = dict(item.split('=', 1) for item in (read(Path(ABOX)/'call_diag', '') or '').split() if '=' in item)
+        return {'Route': 'speaker' if fields.get('route') == '2' else 'earpiece',
+                'Routes': ['earpiece', 'speaker'] if self.available() else [],
+                'Muted': modem_status().get('call_muted') == '1'}
+
+    def _active(self):
+        if not self.available() or modem_status().get('call') not in ('active', 'dialing', 'ringing'):
+            raise NotSupported('No active Crown voice call')
+
+    def m_SetRoute(self, route):
+        if route not in ('earpiece', 'speaker'):
+            raise NotSupported('Crown call route is not validated')
+        self._active()
+        tell('speaker on' if route == 'speaker' else 'speaker off')
+
+    def m_SetMuted(self, muted):
+        self._active()
+        tell('mute on' if muted else 'mute off')
+
+
 class AudioDevice(Backend):
-    """Read-only media-driver diagnostics; no unverified call/DSM activation."""
+    """Read-only driver diagnostics; speaker protection is separately unverified."""
     interface = 'AudioDevice1'
     poll_s = 10
 
@@ -302,7 +333,7 @@ class AudioDevice(Backend):
 
     def props(self):
         details = {'driver': 'snd_crown_abox', 'health_scope': 'driver recovery and codec counters',
-                   'call_audio': 'unvalidated; CP VSS disabled',
+                   'call_audio': 'available' if CallAudio({}, {}).available() else 'unavailable; VSS not ready',
                    'speaker_protection': 'not verified active'}
         for name in ('capture', 'cp_vss', 'pm_ready', 'fast_rebuilds', 'mixp_flushes',
                      'dsp_restarts', 'watchdog_recoveries', 'ipc_retries', 'codec_errors',

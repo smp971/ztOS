@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -83,6 +84,7 @@ static bool written_once;
 static char call_result[16];
 /* Local teardown and modem acknowledgement are independent. */
 static bool call_end_pending;
+static bool call_muted;
 
 static const char *reg_name(int reg)
 {
@@ -166,6 +168,7 @@ static void publish(void)
 		bars = 3;
 	fprintf(f, "call_result=%s\n", call_result);
 	fprintf(f, "call_end_pending=%d\n", call_end_pending);
+	fprintf(f, "call_muted=%d\n", call_muted);
 	fprintf(f, "pin_interface=1\npin_pending=%d\npin_result=%s\n", pin_pending, pin_result);
 	fprintf(f, "pin_settings=1\npin_enabled=%d\npin_operation=%s\n", pin_enabled, pin_operation);
 	fprintf(f, "pin_request=%lu\n", pin_request);
@@ -813,12 +816,16 @@ static void call_audio(int route)
 		unsigned char on = 1, path[2] = { route == 2 ? 6 : 1, 0 };
 		unsigned char volume[2] = { route == 2 ? 0x11 : 0x01, 4 };
 		snprintf(cmd, sizeof(cmd), "timeout -k 1 4 amixer -q -c ZrnAbox cset name='Voice Call' %s", names[route]);
-		if (system(cmd))
+		if (system(cmd)) {
 			fprintf(stderr, "ztoscorenetworkingd: %s: failed\n", cmd);
+			return; /* Do not enable the CP voice clock for a failed DSP route. */
+		}
 		if (!call_audio_route) {
 			/* every call starts unmuted, as Android's does: the modem keeps
 			 * its mute from call to call, whoever left it on */
 			unsigned char unmuted = 0;
+			call_muted = false;
+			written_once = false;
 			ipc_send(0x09, 0x09, 1, &on, 1);
 			ipc_send(0x09, 0x02, 3, &unmuted, 1);
 		}
@@ -826,6 +833,8 @@ static void call_audio(int route)
 		ipc_send(0x09, 0x01, 3, volume, 2);
 	} else {
 		unsigned char off = 0;
+		call_muted = false;
+		written_once = false;
 		ipc_send(0x09, 0x09, 1, &off, 1);
 		snprintf(cmd, sizeof(cmd), "timeout -k 1 4 amixer -q -c ZrnAbox cset name='Voice Call' %s", names[route]);
 		if (system(cmd))
@@ -877,8 +886,10 @@ static void call_set(const char *state, const char *number)
 	/* Calls must reach the UI even while an unrelated AT command is pending. */
 	publish();
 	/* (after the report: taking the sound down takes a moment) */
-	if (!state[0] && call_audio_route)
+	if (!state[0] && call_audio_route) {
 		call_audio(0);
+		publish();
+	}
 }
 
 /* the modem has let the call go, one way or another */
@@ -2288,9 +2299,13 @@ static void command(char *l)
 		if (call_audio_route)
 			call_audio(!strcmp(l, "speaker on") ? 2 : 1);
 	} else if (!strcmp(l, "mute on") || !strcmp(l, "mute off")) {
+		if (!call_audio_route || !now.call[0]) return;
 		/* IpcTxSndSetMute, 09 02 set */
 		unsigned char muted = !strcmp(l, "mute on");
 		ipc_send(0x09, 0x02, 3, &muted, 1);
+		call_muted = muted;
+		written_once = false;
+		publish();
 	} else if (!strncmp(l, "dtmf ", 5)) {
 		/* a key pressed in a call, to the far end */
 		if (strchr("0123456789*#", l[5]) && l[5] && !strcmp(now.call, "active"))
@@ -2557,6 +2572,14 @@ static void nl_readable(void)
 
 /* ---- the loop ------------------------------------------------------------ */
 
+/* Samsung's modem_if also reports a SIM-edge notification as POLLHUP.
+ * IOCTL_MODEM_STATUS acknowledges that edge and returns its distinct state;
+ * it must not be mistaken for a CP crash. Values are modem_prj.h's ABI. */
+static bool modem_hup_is_nonfatal(int state)
+{
+	return state == 4 /* ONLINE */ || state == 7 /* SIM_ATTACH */ || state == 8 /* SIM_DETACH */;
+}
+
 /* A dead FMT/AT channel cannot confirm an old call or registration. Exit
  * after publishing this state; the service can reopen after modem recovery.
  * Ignoring POLLHUP here spun continuously on a crashed modem. */
@@ -2792,7 +2815,13 @@ int main(int argc, char **argv)
 			wait = 0;
 		if (poll(fds, 5, (int)wait) < 0 && errno != EINTR)
 			break;
-		if ((fds[0].revents | fds[2].revents | fds[3].revents) & (POLLHUP | POLLERR | POLLNVAL)) {
+		short modem_events = fds[0].revents | fds[2].revents | fds[3].revents;
+		if (modem_events & (POLLHUP | POLLERR | POLLNVAL)) {
+			if ((modem_events & POLLHUP) && !(modem_events & (POLLERR | POLLNVAL)) &&
+			    ipc_fd >= 0 && modem_hup_is_nonfatal(ioctl(ipc_fd, _IO('o', 0x27), 0))) {
+				queue_at("AT+CPIN?");
+				continue;
+			}
 			fprintf(stderr, "ztoscorenetworkingd: modem channel lost; clearing call and registration before restart\n");
 			modem_lost();
 			break;

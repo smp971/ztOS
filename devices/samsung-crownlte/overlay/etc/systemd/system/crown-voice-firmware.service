@@ -1,0 +1,16 @@
+[Unit]
+Description=Prepare Crown modem voice firmware after CP boot
+Wants=crown-audio.service crown-modem-boot.service
+After=crown-audio.service crown-modem-boot.service
+Before=crown-network.service
+PartOf=crown-modem-boot.service
+ConditionPathExists=/etc/ztos/crown-voice-enabled
+
+[Service]
+# The broker must run while VSS waits for the CP's IPC handshake. Type=exec
+# orders launch before the broker without blocking it on firmware readiness.
+Type=exec
+ExecStart=/usr/local/sbin/crown-voice-firmware
+ExecStop=/usr/bin/rm -f /run/crown-voice-ready
+RemainAfterExit=yes
+TimeoutStartSec=20

@@ -64,7 +64,7 @@ PY
 mkdir -p "$KIT/usr/local/lib/crownlte/browser"
 install -m755 "$B/crown-browser/superscan.bin" "$KIT/usr/local/lib/crownlte/browser/"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-superscan" "$KIT/usr/local/bin/superscan"
-for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-torch crown-score crown-peripheral-load crown-kernel-match crown-waydroid-ready crown-nfc-load crown-spen crown-gpu-runtime; do
+for name in crown-audio crown-voice-firmware crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-torch crown-score crown-peripheral-load crown-kernel-match crown-waydroid-ready crown-nfc-load crown-spen crown-gpu-runtime; do
     install -m755 "$REPO/devices/samsung-crownlte/tools/$name" "$KIT/usr/local/sbin/$name"
 done
 # Optional normal-mode modules, prepared against the original Crown DT and

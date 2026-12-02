@@ -18,8 +18,11 @@ class CrownAudioPreparation(unittest.TestCase):
         prepared = audio.prepare(source)
         for feature in ('mmu_map(IOVA_VPARAM, CP_VPARAM_PA, CP_VPARAM_SIZE)',
                         'static int call_mic(bool on)', 'module_param_cb(call_diag,',
+                        'crown_voice_prepare();', 'module_param_cb(crown_voice_start,',
                         'crown_amp_reg(addr, reg)', 'of_machine_is_compatible("samsung,crownlte")'):
             self.assertIn(feature, prepared)
+        call = prepared.split('static int call_set(int route)', 1)[1].split('static __maybe_unused void sfr_field', 1)[0]
+        self.assertNotIn('writel(0, magic)', call)
         self.assertIn('Copyright (C) 2017 Maxim Integrated Products', prepared)
         with self.assertRaisesRegex(ValueError, 'already Crown'):
             audio.prepare(prepared)

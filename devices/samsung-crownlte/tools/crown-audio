@@ -6,6 +6,8 @@ for name in soundcore snd snd-timer snd-pcm; do
     module=$(printf '%s' "$name" | tr - _)
     [ -d "/sys/module/$module" ] || insmod "/usr/local/lib/crownlte/audio/$name.ko"
 done
-# Media and the hardware-validated main microphone. Modem voice remains separate.
-insmod /usr/local/lib/crownlte/audio/snd-crown-abox.ko cp_vss=0 capture=1
+# Voice is opt-in only after the matched module and live call path are accepted.
+voice=0
+if [ -f /etc/ztos/crown-voice-enabled ]; then voice=1; fi
+insmod /usr/local/lib/crownlte/audio/snd-crown-abox.ko cp_vss="$voice" capture=1
 amixer -c ZrnAbox cset name='Speaker Playback Volume' 32

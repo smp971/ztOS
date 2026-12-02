@@ -1,6 +1,6 @@
 # Note9 functional bring-up
 
-## Call teardown and voice experiment: 2026-12-02
+## SIM-call audio and teardown acceptance: 2026-12-02
 
 After local hangup, the modem daemon used to recreate an active call after ten
 seconds if it had seen a nonempty call list. That re-enabled proximity and
@@ -11,19 +11,51 @@ Unsent release commands are removed before a new call; two complete empty
 lists confirm release. Mixer commands use the stable card name and a timeout.
 Offline native regressions cover a minute of stale lists and new-call races.
 
-The user confirmed that the real SIM-call test no longer blocked the phone
-after hangup. Two-way call audio did **not** pass. A matched experimental ABOX
-module added the maintained upstream VSS parameter map, call microphone path
-and diagnostics while preserving Crown revision-B amplifier translation. Local
-route switches returned to Off without codec errors, but the live call had no
-voice DMA activity and the CP entered `CRASH_EXIT` after switching to speaker.
-This establishes a failed experiment, not the cause of the CP crash.
+The final user-initiated SIM call passed two-way speech on the earpiece and
+speaker, then a clear return to the earpiece. The user also confirmed the
+phone remained usable after hangup. Live checks subsequently showed `idle`,
+`call_end_pending=0`, `call_muted=0`, DSP route/microphone Off, SIM ready,
+home/4G and the existing mobile-data preference enabled. Codec errors, IPC
+retries, DSP restarts and watchdog recoveries remained zero for this module.
 
-The accepted media driver (`cp_vss=0`) was restored and only the modem was
-rebooted; ONLINE / SIM ready / home / 4G / data preference enabled returned.
-Experimental voice remains unaccepted. A further daemon correction treats
-POLLHUP/POLLERR as modem loss, clears stale call/network state and exits,
-avoiding the continuous poll/log loop observed while the CP was crashed.
+An earlier experiment had no speech and the CP entered `CRASH_EXIT` after
+switching to speaker; that sequence alone did not establish the crash cause.
+Recovery restored the media driver and restarted only the CP. Bounded DSP
+text diagnostics then showed that voice PCM channels 4/2 had no initialized
+firmware tasks: a mailbox acknowledgement had not established VSS readiness.
+Starting audio before CP boot and preserving the shared ready marker across
+calls subsequently produced initialized VSS tasks and working two-way speech.
+The temporary firmware-log probe was removed from the accepted module.
+
+The production Crown adaptation preserves the maintained VSS/VPARAM mappings,
+call microphone path, amplifier revision-B register translation and stock DT
+wiring checks. It adds a privileged bounded VSS-start control and a read-only
+ready check. The opt-in audio service loads before CP secure boot; a Type=exec
+voice helper starts after CP ONLINE without holding up the networking broker
+that completes the IPC handshake. Only a verified ready marker creates the
+runtime readiness flag. No call, amplifier route or microphone is opened by
+that helper. Physical voice tests confirmed the automatic startup path.
+
+The first successful call exposed robotic voice after speaker-to-earpiece
+switching. Rebuilding the virtual PCM/receiver path during that transition
+fixed the subsequent physical test. `CallAudio1` now uses the same broker as
+Phone and reports only the earpiece/speaker routes when CP/VSS are ready.
+Mute lifetime, idle-control rejection and unavailable-device handling have
+offline tests; physical mute is not claimed.
+
+The networking daemon also clears stale call/network state on fatal modem
+channel loss instead of spinning on POLLHUP. Samsung SIM-edge notifications
+also use POLLHUP, so their status ioctl is acknowledged and ONLINE/SIM attach/
+detach states are classified separately; this classification has offline
+regression coverage. Real PIN operations were not retried during these tests.
+
+The matched module, daemon, helpers, service ordering, IAL backend and local
+voice opt-in flag were verified and saved into the existing connectivity kit.
+No phone reboot or partition write was needed for this call update; the boot
+ID remained unchanged. Source/build inputs and exact hashes are retained in
+the private build-input repository. A complete cold boot, incoming calls,
+physical mute, Bluetooth/headset call routing, VoLTE and extended reliability
+remain unaccepted. SMS delivery is a separate acceptance test.
 
 ## Waydroid kernel and matched peripheral transition: 2026-12-02
 

@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+"""Prepare VSS after secure CP boot; no call, mixer route or microphone is opened."""
+import os
+from pathlib import Path
+import subprocess
+import time
+
+READY = Path('/run/crown-voice-ready')
+PARAMETERS = Path('/sys/module/snd_crown_abox/parameters')
+
+
+def main():
+    READY.unlink(missing_ok=True)
+    if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+        raise SystemExit('Not Crown')
+    subprocess.run(['/usr/local/sbin/crown-kernel-match'], check=True, timeout=5)
+    if Path('/sys/devices/platform/10000.mif_pdata/modem_state').read_text().strip() != 'ONLINE':
+        raise SystemExit('CP is not ONLINE')
+    if (PARAMETERS/'cp_vss').read_text().strip() != 'Y':
+        raise SystemExit('Crown call audio is not enabled')
+    last_error = None
+    for _ in range(4):
+        try:
+            (PARAMETERS/'crown_voice_start').write_text('1')
+            if (PARAMETERS/'crown_voice_ready').read_text().strip() == '1':
+                fd = os.open(READY, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+                with os.fdopen(fd, 'w') as stream:
+                    stream.write('VSS initialized after CP ONLINE\n')
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                print('CROWN_VSS_READY_NO_CALL_OR_MICROPHONE_OPENED')
+                return
+        except OSError as error:
+            last_error = error
+        time.sleep(0.5)
+    raise SystemExit(f'VSS initialization did not become ready: {last_error}')
+
+
+if __name__ == '__main__':
+    main()

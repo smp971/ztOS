@@ -43,6 +43,63 @@ DETECT = '''    if (!amp_bus) { ret = -ENODEV; goto err; }
     }
 '''
 
+CROWN_VOICE = r'''
+/* Crown VSS is prepared after the CP's ONLINE handshake, before dialling.
+ * A mailbox ACK is not proof that its virtual PCM tasks are initialized.
+ * Never clear the shared ready marker in the middle of a running CP epoch. */
+static DEFINE_MUTEX(crown_voice_lock);
+#define CROWN_VSS_READY 0xfaceba98U
+static bool crown_voice_ready(void)
+{
+    void __iomem *mark;
+    bool ready;
+    if (!cp_vss || !booted || suspending || !vss_started) return false;
+    mark = ioremap(CP_VSS_PA + CP_VSS_MAGIC, 4);
+    if (!mark) return false;
+    ready = readl(mark) == CROWN_VSS_READY;
+    iounmap(mark);
+    return ready;
+}
+
+static int crown_voice_prepare(void)
+{
+    int ret = 0, attempt;
+    if (!cp_vss) return -EOPNOTSUPP;
+    if (!booted || suspending) return -EAGAIN;
+    mutex_lock(&crown_voice_lock);
+    if (!vss_started) {
+        ret = call_msg(ABOX_START_VSS, 0);
+        if (ret) goto out;
+        vss_started = true;
+        msleep(50);
+    }
+    for (attempt = 0; attempt < 300; attempt++) {
+        if (crown_voice_ready()) goto out;
+        msleep(10);
+    }
+    ret = -ETIMEDOUT;
+out:
+    mutex_unlock(&crown_voice_lock);
+    return ret;
+}
+
+static int crown_voice_start_set(const char *value, const struct kernel_param *kp)
+{
+    unsigned int start;
+    if (kstrtouint(value, 0, &start) || start != 1) return -EINVAL;
+    return crown_voice_prepare();
+}
+static int crown_voice_ready_get(char *buf, const struct kernel_param *kp)
+{
+    return sysfs_emit(buf, "%d\n", crown_voice_ready());
+}
+static const struct kernel_param_ops crown_voice_start_ops = { .set = crown_voice_start_set };
+static const struct kernel_param_ops crown_voice_ready_ops = { .get = crown_voice_ready_get };
+module_param_cb(crown_voice_start, &crown_voice_start_ops, NULL, 0200);
+module_param_cb(crown_voice_ready, &crown_voice_ready_ops, NULL, 0444);
+
+'''
+
 
 def prepare(source):
     def replace(old, new):
@@ -65,6 +122,16 @@ def prepare(source):
             DETECT + '\n\tret = snd_card_new(dev, SNDRV_DEFAULT_IDX1, "ZrnAbox", THIS_MODULE, 0, &card);')
     replace('"Galaxy S9 speakers"', '"Galaxy Note9 speakers"')
     replace('"Galaxy S9 speakers (ABOX %c%c%c%c, MAX98512)"', '"Galaxy Note9 speakers (ABOX %c%c%c%c, MAX98512)"')
+    replace('static int call_mic(bool on);', CROWN_VOICE + 'static int call_mic(bool on);')
+    start = source.index('\t\tif (!vss_started && cp_vss) {', source.index('static int call_set(int route)'))
+    end = source.index('\n\t\tif (!call_route && dsm_on)', start)
+    source = source[:start] + '\t\tret = crown_voice_prepare();\n\t\tif (ret) return ret;' + source[end:]
+    replace('static int call_set(int route)\n{\n\tint ret = 0;\n\n\tif (route == call_route)\n\t\treturn 0;',
+            'static int call_set(int route)\n{\n\tint ret = 0;\n\n\tif (route == call_route)\n\t\treturn 0;\n'
+            '\t/* Crown: rebuild the virtual PCM and receiver path on route changes.\n'
+            '\t * Leaving the speaker session running distorted the return to handset. */\n'
+            '\tif (route && call_route) {\n\t\tret = call_set(0);\n\t\tif (ret) return ret;\n\t}')
+    replace('\tcall_set(route);\n\treturn 1;', '\tint ret = call_set(route);\n\treturn ret ? ret : 1;')
     return source
 
 

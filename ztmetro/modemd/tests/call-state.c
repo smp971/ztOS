@@ -6,7 +6,8 @@
 #include <stdarg.h>
 
 static int audio_commands;
-int __wrap_system(const char *command) { (void)command; audio_commands++; return 0; }
+static bool audio_fails;
+int __wrap_system(const char *command) { (void)command; audio_commands++; return audio_fails; }
 FILE *__wrap_fopen(const char *path, const char *mode) {
 	(void)path; (void)mode; errno = ENOENT; return NULL;
 }
@@ -109,6 +110,19 @@ int main(void) {
 	assert(!now.cs_reg && !now.ps_reg && !now.eps_reg && !now.data && !ctx_up);
 	assert(now.data_on && !strcmp(now.ipc, "offline") && !now.ip[0]);
 	assert(!pin_pending && !strcmp(pin_result, "modem-lost"));
+	assert(modem_hup_is_nonfatal(4));
+	assert(modem_hup_is_nonfatal(7) && modem_hup_is_nonfatal(8));
+	for (int status = -1; status <= 9; status++)
+		if (status != 4 && status != 7 && status != 8) assert(!modem_hup_is_nonfatal(status));
+	char ring_for_mute[] = "RING"; on_line(ring_for_mute);
+	char answer_for_mute[] = "answer"; command(answer_for_mute);
+	char mute[] = "mute on"; command(mute);
+	assert(call_muted);
+	char end_muted[] = "NO CARRIER"; on_line(end_muted);
+	assert(!call_muted && !call_audio_route);
+	audio_fails = true;
+	call_audio(1);
+	assert(!call_audio_route); /* Failed DSP routing cannot enable the CP voice clock. */
 	puts("CALL_RELEASE_LATE_LIST_AND_NEW_CALL_REGRESSION_PASSED");
 	return 0;
 }

@@ -28,14 +28,15 @@ Status updated **2 December 2026**.
 | Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed after the matched 14-module update. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |
-| USB administration | Works | CDC-NCM network/DHCP, SSH and USB serial console. |
+| USB administration | Partial | CDC-NCM network/DHCP, SSH and USB serial console work. NCM traffic stalled during the call session; serial remained usable and rebinding the gadget restored the link. |
 | Internal storage | Works | Read-only base image with a separate 32 GiB ext4 writable overlay inside Android USERDATA; persistence tested. Settings has a storage page. |
 | Wi-Fi | Works | Association, saved connection and a Wi-Fi-bound HTTPS request tested. |
 | Bluetooth | Partial | Controller, discovery, LG FP3 pairing and audio tested. Extended reconnection and playback reliability still need work. |
 | Speakers | Works, startup validation pending | User-confirmed media tones and interface audio. PipeWire capture failure isolation and saved-call-route protection are installed. |
 | Microphone | Works, startup validation pending | Local recording/playback physically confirmed. The microphone node is present after audio recovery; independent cold-start readiness still needs testing. |
 | SIM and cellular | Partial | Primary SIM detection, PIN unlock and home/4G registration tested. New PIN management and scoped APN controls have native regression coverage; real PIN changes and extended network reliability are not yet accepted. |
-| Calls and SMS | Incomplete | Call release/stale-state regression fixes are installed. Full two-way call audio is not enabled (`cp_vss=0`); end-to-end voice/SMS acceptance remains outstanding. |
+| Voice calls | Basic use accepted | Two-way SIM-call audio on earpiece and speaker, clear return to earpiece, and usable touch/proximity after hangup physically confirmed. Matched VSS startup and routing fixes are installed and persistent; cold boot, incoming calls and extended reliability still need acceptance. |
+| SMS | Unvalidated | The modem interface exposes SMS operations; end-to-end delivery has not been accepted. |
 | NFC | Works for tag reading | Physical NFC tag detection confirmed with the Crown initialization correction. |
 | S Pen | Partial | Repeated pen/finger use confirmed after the recovery fix. Pressure, docking and longer cold-start/reliability tests remain. |
 | Sensors | Partial | Live sensor streams, proximity and the Sensors app tested. The hub can still need a recovery-to-system cycle. |
@@ -48,6 +49,29 @@ Status updated **2 December 2026**.
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
 | Suspend / dual boot menu | Not ready | Deep sleep and an interactive boot selector remain separate tasks. |
+
+## Voice calls
+
+The accepted SIM-call test covers earpiece → speaker → earpiece with clear
+speech in both directions. The phone remains usable after hangup and returns
+to home/4G registration. Call audio and microphone routes return to Off; late
+modem reports cannot recreate a terminated call or re-enable proximity.
+
+Crown voice is enabled only with the matched rebuilt audio module and the
+local `/etc/ztos/crown-voice-enabled` flag. Audio loads before the CP boots;
+`crown-voice-firmware` then starts VSS while the networking broker completes
+the CP handshake. It verifies the shared firmware-ready marker rather than
+assuming a mailbox acknowledgement means voice PCM is ready. This startup
+sequence and the route fix were exercised without rebooting the phone, and
+the accepted files were saved into its existing persistent kit.
+
+The Crown `CallAudio1` backend exposes earpiece/speaker controls only when VSS
+and the CP are ready. Route changes rebuild the voice streams, fixing the
+robotic voice reported after switching back from speaker. Mute commands use
+the same modem broker as Phone; physical mute acceptance is still pending.
+Bluetooth/headset call routing, incoming-call acceptance, VoLTE and a complete
+cold-boot test remain separate work. Media Bluetooth acceptance does not prove
+Bluetooth call audio.
 
 ## Android applications
 
@@ -100,7 +124,8 @@ separately on the installed application; this image contains no device identitie
 
 - **Graphics:** the installed Mesa/runtime-on compatibility policy is part of the working setup. Holding the GPU active can increase idle power use. A new base/kernel must be accepted with its matched graphics and peripheral configuration.
 - **Audio:** restoring a saved Earpiece route had started a phantom DSP call at boot. The saved-state guard removes that transient control; a microphone failure also no longer kills the playback server. The complete cold-boot path still needs acceptance.
-- **Cellular:** PIN unlock and registration are separate states. Call teardown now keeps a hung-up call ended despite late lists; the user confirmed that the phone no longer blocks after hangup. Two-way voice is still unvalidated; a VSS experiment failed and the media-only driver was restored. APN changes do not prove the reason for registration refusal.
+- **USB administration:** NCM can stop transferring while the phone and serial console remain responsive. Gadget rebinding recovered this session without a phone reboot; the transport fault still needs investigation.
+- **Cellular:** PIN unlock and registration are separate states. The corrected VSS startup and earpiece/speaker test passed after an earlier failed experiment. Call teardown also keeps the phone usable after hangup. Extended call reliability and independent cold-boot acceptance remain pending. APN changes do not prove the reason for registration refusal.
 - **Browser:** nested web scrolling and heavy/video playback still need work; hardware video decoding is not established.
 - **Sensor hub:** live streams after a recovery-to-system cycle do not establish independent cold-start reliability.
 - **microSD:** no mount path is available yet. FAT/ext4 are built into the installed kernel; exFAT was built/loaded experimentally, without a successful card mount. NTFS support is not provided.

@@ -247,6 +247,55 @@ class AudioTests(unittest.TestCase):
         self.assertFalse(self.audio.props()['SpeakerProtection'])
 
 
+@unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires Linux FIFOs')
+class CallAudioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.params = root/'parameters'; self.params.mkdir()
+        self.ready, self.state, self.status, self.ctl = [root/name for name in ('ready','state','status','control')]
+        self.ready.write_text('VSS initialized after CP ONLINE\n')
+        self.state.write_text('ONLINE\n')
+        self.status.write_text('call=active\ncall_muted=0\n')
+        (self.params/'cp_vss').write_text('Y\n')
+        (self.params/'crown_voice_ready').write_text('1\n')
+        (self.params/'call_diag').write_text('route=1 mic=1 vss=1\n')
+        os.mkfifo(self.ctl)
+        self.reader = os.open(self.ctl, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, self.reader)
+        mocked = patch.multiple(crown, ABOX=str(self.params), VOICE_READY=str(self.ready),
+                                MODEM_STATE=str(self.state), MODEM_STATUS=str(self.status), MODEM_CTL=str(self.ctl))
+        mocked.start(); self.addCleanup(mocked.stop)
+        self.audio = crown.CallAudio({}, {})
+
+    def test_only_initialized_voice_on_a_live_cp_exposes_routes(self):
+        self.assertTrue(self.audio.available())
+        self.assertEqual(self.audio.props()['Routes'], ['earpiece', 'speaker'])
+        for path, unavailable in ((self.state, 'CRASH_EXIT'), (self.params/'cp_vss', 'N'),
+                                  (self.params/'crown_voice_ready', '0')):
+            previous = path.read_text(); path.write_text(unavailable)
+            self.assertFalse(self.audio.available())
+            self.assertEqual(self.audio.props()['Routes'], [])
+            path.write_text(previous)
+        self.ready.unlink(); self.assertFalse(self.audio.available())
+
+    def test_active_call_routes_and_mute_use_the_broker_without_direct_mixer_access(self):
+        self.audio.m_SetRoute('speaker'); self.audio.m_SetMuted(True)
+        self.assertEqual(os.read(self.reader, 200), b'speaker on\nmute on\n')
+        (self.params/'call_diag').write_text('route=2 mic=1 vss=1\n')
+        self.status.write_text('call=active\ncall_muted=1\n')
+        self.assertEqual(self.audio.props(), {'Route': 'speaker', 'Routes': ['earpiece','speaker'], 'Muted': True})
+
+    def test_idle_calls_and_unvalidated_routes_cannot_send_controls(self):
+        self.status.write_text('call=idle\n')
+        for action in (lambda: self.audio.m_SetRoute('earpiece'), lambda: self.audio.m_SetMuted(False),
+                       lambda: self.audio.m_SetRoute('bluetooth'), lambda: self.audio.m_SetRoute('speaker\nhangup')):
+            with self.assertRaises(crown.NotSupported): action()
+        # With no writer ever opened, a nonblocking FIFO reports EOF.
+        self.assertEqual(os.read(self.reader, 100), b'')
+
+
 class AndroidTests(unittest.TestCase):
     def test_complete_kernel_support_is_reported(self):
         with tempfile.TemporaryDirectory() as root:
