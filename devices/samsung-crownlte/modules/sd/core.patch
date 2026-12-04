@@ -1,0 +1,78 @@
+--- dw_mmc.c
++++ core.c
+@@ -33,0 +34,3 @@
++extern bool crown_sd_is_read_only(void);
++#include "crown-sd-policy.h"
++extern void crown_sd_restore_config(struct dw_mci *host);
+@@ -198,0 +202 @@
++	if (reset & SDMMC_CTRL_RESET) crown_sd_restore_config(host);
+@@ -1287,0 +1292,10 @@
++ /* Block data writes and media-programming/erase commands in this prototype,
++  * including raw MMC ioctls that bypass a mounted filesystem. */
++ if (crown_sd_request_denied(crown_sd_is_read_only(), mrq->cmd->opcode,
++     mrq->data && (mrq->data->flags & MMC_DATA_WRITE))) {
++  mrq->cmd->error = -EROFS;
++  if (mrq->data) mrq->data->error = -EROFS;
++  mmc_request_done(mmc, mrq);
++  return;
++ }
++
+@@ -1464,15 +1478 @@
+-	int read_only;
+-	struct dw_mci *host = mmc_priv(mmc);
+-	int gpio_ro = mmc_gpio_get_ro(mmc);
+-
+-	/* Use platform get_ro function, else try on board write protect */
+-	if (gpio_ro >= 0)
+-		read_only = gpio_ro;
+-	else
+-		read_only =
+-			mci_readl(host, WRTPRT) & BIT(0) ? 1 : 0;
+-
+-	dev_dbg(&mmc->class_dev, "card is %s\n",
+-		read_only ? "read-only" : "read-write");
+-
+-	return read_only;
++	return crown_sd_is_read_only();
+@@ -1756,0 +1757,6 @@
++	if (mrq->data && mrq->data->error)
++		dev_warn_ratelimited(host->dev,
++			"Crown request error op=%u cmd_error=%d data_error=%d cmd_status=%08x data_status=%08x response=%08x\n",
++			mrq->cmd->opcode, mrq->cmd->error, mrq->data ? mrq->data->error : 0,
++			host->cmd_status, host->data_status, mrq->cmd->resp[0]);
++
+@@ -1810,0 +1817,2 @@
++		dev_warn_ratelimited(host->dev, "Crown data bytes=%u expected=%u card_counter=%u host_counter=%u\n",
++			data->bytes_xfered, data->blksz * data->blocks, mci_readl(host, TCBCNT), mci_readl(host, TBBCNT));
+@@ -2889,0 +2898,8 @@
++	/* Keep each PIO transfer within the SD read deadline, including
++	 * cards that settle on a one-bit legacy bus. Large block-layer reads
++	 * are split by the MMC queue rather than timing out halfway through. */
++	if (host->use_dma == TRANS_MODE_PIO) {
++		mmc->max_req_size = 32768;
++		mmc->max_blk_count = mmc->max_req_size / 512;
++		mmc->max_seg_size = mmc->max_req_size;
++	}
+@@ -2910,0 +2927,4 @@
++	/* Isolate the card data path from unvalidated Exynos9810 IDMAC/FMP. */
++	if (device_property_read_bool(host->dev, "crown,force-pio"))
++		goto no_dma;
++
+@@ -3191 +3211 @@
+-EXPORT_SYMBOL(dw_mci_alloc_host);
++
+@@ -3402 +3422 @@
+-EXPORT_SYMBOL(dw_mci_probe);
++
+@@ -3424 +3444 @@
+-EXPORT_SYMBOL(dw_mci_remove);
++
+@@ -3441 +3461 @@
+-EXPORT_SYMBOL(dw_mci_runtime_suspend);
++
+@@ -3510 +3530 @@
+-EXPORT_SYMBOL(dw_mci_runtime_resume);
++
+@@ -3516 +3536 @@
+-EXPORT_SYMBOL_GPL(dw_mci_pmops);
++

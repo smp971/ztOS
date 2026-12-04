@@ -1,0 +1,68 @@
+#!/usr/bin/python3
+"""Load the accepted Crown SD host; never unload a mounted or busy card."""
+import hashlib
+import gzip
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+MODULE = Path('/usr/local/lib/crownlte/sd/crown-sd.ko')
+MODE = Path('/etc/ztos/crown-sd-mode')
+
+
+def verify_module(config, release, build, data):
+    canonical = '\n'.join(sorted(line for line in config.splitlines() if line.startswith('CONFIG_'))) + '\n'
+    if build['release'] != release or build['config_sha256'] != hashlib.sha256(canonical.encode()).hexdigest():
+        raise ValueError('SD module kernel identity mismatch')
+    if data[:4] != b'\x7fELF' or data[18:20] != b'\xb7\0' or build['module_sha256'] != hashlib.sha256(data).hexdigest():
+        raise ValueError('SD module payload mismatch')
+
+
+def trusted(path):
+    info = path.stat()
+    if path.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+        raise SystemExit('Untrusted Crown SD configuration')
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('start', 'stop'):
+        raise SystemExit('Usage: crown-sd start|stop')
+    if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+        raise SystemExit('Not Crown')
+    subprocess.run(['/usr/local/sbin/crown-kernel-match'], check=True, timeout=5)
+    if sys.argv[1] == 'stop':
+        if '/dev/mmcblk' in Path('/proc/self/mounts').read_text() or '/dev/mmcblk' in Path('/proc/swaps').read_text():
+            raise SystemExit('Unmount the SD card before stopping its reader')
+        for card in Path('/sys/class/block').glob('mmcblk*'):
+            if list((card/'holders').iterdir()):
+                raise SystemExit('SD card has active block holders')
+        if Path('/sys/module/crown_sd').exists():
+            subprocess.run(['rmmod', 'crown_sd'], check=True, timeout=20)
+        return
+    trusted(MODULE)
+    metadata = MODULE.with_suffix('.build.json')
+    trusted(metadata)
+    build = json.loads(metadata.read_text())
+    verify_module(gzip.decompress(Path('/proc/config.gz').read_bytes()).decode(),
+                  os.uname().release, build, MODULE.read_bytes())
+    mode = 'ro'
+    if MODE.exists():
+        trusted(MODE)
+        mode = MODE.read_text().strip()
+    if mode not in ('ro', 'rw'):
+        raise SystemExit('Invalid SD mode')
+    expected = 'Y' if mode == 'ro' else 'N'
+    parameter = Path('/sys/module/crown_sd/parameters/read_only')
+    if parameter.exists():
+        if parameter.read_text().strip() != expected:
+            raise SystemExit('SD reader is loaded in a different mode; unmount before restarting it')
+        return
+    if list(Path('/sys/class/mmc_host').glob('mmc*')):
+        raise SystemExit('Another MMC host is already registered')
+    subprocess.run(['insmod', str(MODULE), 'read_only=' + ('1' if mode == 'ro' else '0')], check=True, timeout=15)
+
+
+if __name__ == '__main__':
+    main()

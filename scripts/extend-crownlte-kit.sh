@@ -64,9 +64,28 @@ PY
 mkdir -p "$KIT/usr/local/lib/crownlte/browser"
 install -m755 "$B/crown-browser/superscan.bin" "$KIT/usr/local/lib/crownlte/browser/"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-superscan" "$KIT/usr/local/bin/superscan"
-for name in crown-audio crown-voice-firmware crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-torch crown-score crown-peripheral-load crown-kernel-match crown-waydroid-ready crown-nfc-load crown-spen crown-gpu-runtime; do
+for name in crown-audio crown-voice-firmware crown-sd crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-torch crown-score crown-peripheral-load crown-kernel-match crown-waydroid-ready crown-nfc-load crown-spen crown-gpu-runtime; do
     install -m755 "$REPO/devices/samsung-crownlte/tools/$name" "$KIT/usr/local/sbin/$name"
 done
+if [ -n "${CROWN_SD_MODULE:-}" ]; then
+    install -Dm644 "$CROWN_SD_MODULE" "$KIT/usr/local/lib/crownlte/sd/crown-sd.ko"
+    install -m644 "${CROWN_SD_METADATA:?set the matching SD build metadata}" "$KIT/usr/local/lib/crownlte/sd/crown-sd.build.json"
+    python3 - "$KIT" <<'PY'
+import hashlib,json,subprocess,sys
+from pathlib import Path
+kit=Path(sys.argv[1]);rel='usr/local/lib/crownlte/sd/crown-sd.ko';module=kit/rel
+build=json.loads(module.with_suffix('.build.json').read_text())
+assert build['module_sha256']==hashlib.sha256(module.read_bytes()).hexdigest()
+assert build['release']==subprocess.check_output(['modinfo','-F','vermagic',str(module)],text=True).split()[0]
+identity=kit/'usr/local/lib/crownlte/matched-kernel.json'
+if identity.exists():
+    metadata=json.loads(identity.read_text())
+    assert metadata['release']==build['release'] and metadata['config_sha256']==build['config_sha256']
+    metadata['modules'][rel]=build['module_sha256']
+    identity.write_text(json.dumps(metadata,indent=2)+'\n')
+PY
+    ln -sfn /etc/systemd/system/crown-sd.service "$KIT/etc/systemd/system/multi-user.target.wants/crown-sd.service"
+fi
 # Optional normal-mode modules, prepared against the original Crown DT and
 # tested natively. The loaders reject any other kernel configuration/release.
 for name in nfc spen torch; do

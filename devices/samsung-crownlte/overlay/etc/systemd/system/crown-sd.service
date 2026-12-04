@@ -1,0 +1,15 @@
+[Unit]
+Description=Crown microSD reader with the matched legacy PIO driver
+After=systemd-udevd.service
+ConditionPathExists=/usr/local/lib/crownlte/sd/crown-sd.ko
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crown-sd start
+ExecStop=/usr/local/sbin/crown-sd stop
+RemainAfterExit=yes
+TimeoutStartSec=20
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target

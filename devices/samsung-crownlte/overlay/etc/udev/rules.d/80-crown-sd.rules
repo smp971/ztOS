@@ -1,0 +1,2 @@
+# Only the Crown-owned first FAT partition; UFS/Android storage is unaffected.
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="mmcblk0p1", DRIVERS=="crown-sd-host", ENV{ID_FS_TYPE}=="vfat", TAG+="systemd", ENV{SYSTEMD_WANTS}+="media-sdcard.mount"

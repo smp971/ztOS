@@ -1,0 +1,6 @@
+#define dw_mci_alloc_host crown_dw_mci_alloc_host
+#define dw_mci_probe crown_dw_mci_probe
+#define dw_mci_remove crown_dw_mci_remove
+#define dw_mci_runtime_suspend crown_dw_mci_runtime_suspend
+#define dw_mci_runtime_resume crown_dw_mci_runtime_resume
+#define dw_mci_pmops crown_dw_mci_pmops

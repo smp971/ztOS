@@ -15,6 +15,8 @@ unit|crown-sensorhub.service||Note9 sensor hub
 unit|crown-sensord.service||Note9 sensor readings
 unit|crown-nfc.service||NFC tag reader
 unit|crown-spen.service||S Pen digitizer
+unit|crown-sd.service||Note9 microSD reader
+unit|media-sdcard.mount||SD card mount
 unit|ztos-iald.service||OSIAL hardware interfaces
 unit|sshd.service||SSH
 unit|greetd.service||Session manager

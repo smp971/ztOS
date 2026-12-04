@@ -21,7 +21,7 @@ Other Note9 variants and board revisions have not been accepted by this port.
 These entries describe the installed prototype and accumulated physical tests.
 A successful CI build verifies compilation and packaging, not hardware behavior.
 Detailed evidence and earlier bring-up stages are in [BRINGUP.md](BRINGUP.md).
-Status updated **2 December 2026**.
+Status updated **5 December 2026**.
 
 | Component | State | What has been confirmed / what remains |
 |---|---|---|
@@ -44,7 +44,7 @@ Status updated **2 December 2026**.
 | Notification LED | Works | Red, green and blue physically confirmed. |
 | Battery and charging | Partial | Gauge reporting and requested 1 A current limits tested. Suspend, idle consumption and continuous thermal behavior need more validation. |
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
-| microSD | Not usable yet | A private driver experiment detects the inserted card, but data reads time out. The experiment is unloaded; no card mount or formatting was performed. |
+| microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks and automatic mounting after reader restart passed. About 3.1 MB/s in the accepted legacy PIO mode; cold boot and other filesystems remain separate tests. |
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
@@ -129,7 +129,7 @@ separately on the installed application; this image contains no device identitie
 - **Cellular:** PIN unlock and registration are separate states. The corrected VSS startup and earpiece/speaker test passed after an earlier failed experiment. Call teardown also keeps the phone usable after hangup. Extended call reliability and independent cold-boot acceptance remain pending. APN changes do not prove the reason for registration refusal.
 - **Browser:** nested web scrolling and heavy/video playback still need work; hardware video decoding is not established.
 - **Sensor hub:** live streams after a recovery-to-system cycle do not establish independent cold-start reliability.
-- **microSD:** no mount path is available yet. FAT/ext4 are built into the installed kernel; exFAT was built/loaded experimentally, without a successful card mount. NTFS support is not provided.
+- **microSD:** the accepted FAT32 card mounts at `/media/sdcard` with a Files → home → SD card shortcut. Stop **SD card mount** in Devices & Services before removal. The tested path uses conservative 6.5 MHz, 4-bit PIO; exFAT, NTFS and other card/filesystem combinations remain unaccepted.
 
 ## Builds
 
@@ -183,7 +183,7 @@ shows the writable volume separately from the shared Android storage pool.
 |---|---|
 | [`layer.sh`](layer.sh), [`vendor/ztos/`](vendor/ztos/) | Crown userspace policy and ztOSIAL device backends. |
 | [`overlay/`](overlay/), [`tools/`](tools/) | Services, audio policy, SDK launchers, device helpers and diagnostics. |
-| [`modules/nfc/`](modules/nfc/), [`modules/spen/`](modules/spen/), [`modules/torch/`](modules/torch/) | Optional Crown peripheral modules with kernel/configuration checks. |
+| [`modules/nfc/`](modules/nfc/), [`modules/spen/`](modules/spen/), [`modules/torch/`](modules/torch/), [`modules/sd/`](modules/sd/) | Optional Crown peripheral modules with kernel/configuration checks. |
 | [`../../apps/sim-toolkit/`](../../apps/sim-toolkit/) | SDK SIM dashboard, signal history and explicit PIN/APN controls. |
 | [`../../kernel/`](../../kernel/) | Device-tree generation and Crown touch/charging/kernel patches. |
 | [`../../initramfs/`](../../initramfs/) | Loop-root/state setup and Crown shutdown/power helpers. |

@@ -1,0 +1,15 @@
+[Unit]
+Description=Note9 SD card
+DefaultDependencies=no
+Requires=crown-sd.service
+After=local-fs.target crown-sd.service dev-mmcblk0p1.device
+BindsTo=dev-mmcblk0p1.device
+Conflicts=umount.target
+Before=umount.target
+
+[Mount]
+What=/dev/mmcblk0p1
+Where=/media/sdcard
+Type=vfat
+Options=ro,uid=1000,gid=1000,umask=0077,nodev,nosuid,noexec,noatime,utf8=1,flush,errors=remount-ro
+TimeoutSec=15

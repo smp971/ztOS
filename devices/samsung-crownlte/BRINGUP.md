@@ -1,5 +1,50 @@
 # Note9 functional bring-up
 
+## microSD FAT32 read/write acceptance: 2026-12-05
+
+The earlier SD prototype recognized the card but used the generic DesignWare
+timeout encoding. Exynos uses separate timer-extension bits; the Crown driver
+now installs the extended timer callbacks from Linux 7.1's Exynos driver. This
+first enabled repeatable sector/partition-table reads on 2 December. The USB
+connection then disappeared before filesystem mounting was completed.
+
+On 5 December the phone was accessible with the same kernel/configuration in
+a later boot. The temporary old module file was empty and its checksum guard
+rejected it; it was rebuilt from the retained source and synced before use.
+At the initial one-bit/400 kHz test speed, larger reads exhausted their deadline
+after roughly 5 KiB. A 4-bit legacy bus at 6.5 MHz and 32 KiB maximum PIO
+requests passed an 8 MiB sequential read at about 3.1 MB/s without new errors.
+
+The inserted 128 GB SDXC card has one FAT32 partition, approximately 116 GiB.
+It mounted at `/media/sdcard`, and the user confirmed existing files/folders
+open in Files. A 64 KiB temporary file was written as the graphical user,
+fsynced, read back byte-for-byte and deleted. The FAT checker reported only an
+old dirty marker and the corresponding primary/backup boot-sector difference.
+After retaining a 1 KiB metadata checkpoint, the standard FAT utility cleared
+that marker. Verification confirmed only boot-sector byte 65 changed, the
+backup was unchanged, and an unmounted read-only FAT check returned clean with
+the original file/cluster counts. No formatting or user-file repair was done.
+
+The source is a Crown board wrapper plus a checksum-pinned patch to Linux's
+MMC core, prepared by `scripts/prepare-crownlte-sd.py`. Read-only mode remains
+the default and blocks data writes and media-programming requests before I/O.
+The accepted phone explicitly enables read/write. Native tests cover extended
+timer encoding, read-only request rejection and module/configuration identity.
+The loader uses the existing complete matched-kernel guard as well.
+
+The reader service and device-bound FAT mount were installed with a udev rule.
+Stopping the mount, restarting only the SD reader, automatic remount and a
+second temporary-file write/readback/deletion test passed. The mount follows
+device removal and is managed after local filesystems to avoid a startup-order
+cycle. Kernel/module/configuration checks, the enabled service, mount policy
+and Files shortcut are saved in the existing kit; source/build inputs stay in
+the private repository. No phone reboot was performed for this update.
+
+Mounted read/write capacity is about 110 GiB free. Audio, modem/home/4G,
+flashlight, Waydroid and IAL services stayed active. A full cold boot, physical
+hot removal/reinsertion and exFAT/NTFS/other card combinations remain separate
+acceptance tests. Use Devices & Services → SD card mount → Stop before removal.
+
 ## Phone window blocking shell navigation: 2026-12-02
 
 After the voice-call acceptance, the user reported a shell crash while the
