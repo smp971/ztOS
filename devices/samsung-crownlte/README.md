@@ -48,7 +48,8 @@ Status updated **5 December 2026**.
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
-| Suspend / dual boot menu | Not ready | Deep sleep and an interactive boot selector remain separate tasks. |
+| Suspend | Not ready | Independent deep-sleep and wake reliability remain separate work. |
+| Internal Android dual boot | Compiled prototype | The optional preboot selector fits BOOT and its Android decompressor reproduces the original kernel. Menu controls, dynamic Samsung tree capture and booting both systems still require hardware acceptance. |
 
 ## Voice calls
 
@@ -172,7 +173,9 @@ Android USERDATA (F2FS)
 
 ztOS is the default test system. Original Android partitions and the existing
 Lineage Recovery remain available, with original BOOT/recovery references kept
-locally. An interactive Lineage/ztOS boot menu is **not implemented**.
+locally. An optional [Lineage/ztOS menu prototype](bootmenu/README.md) has been
+compiled separately; it is **not yet installed or hardware accepted** and is
+not enabled by the standard build.
 Do not format USERDATA or replace partitions with a loop image. The storage
 helper supports checked online growth of the state file; Settings → storage
 shows the writable volume separately from the shared Android storage pool.
@@ -187,6 +190,7 @@ shows the writable volume separately from the shared Android storage pool.
 | [`../../apps/sim-toolkit/`](../../apps/sim-toolkit/) | SDK SIM dashboard, signal history and explicit PIN/APN controls. |
 | [`../../kernel/`](../../kernel/) | Device-tree generation and Crown touch/charging/kernel patches. |
 | [`../../initramfs/`](../../initramfs/) | Loop-root/state setup and Crown shutdown/power helpers. |
+| [`bootmenu/`](bootmenu/) | Experimental preboot selector for ztOS and the internally installed LineageOS. |
 | [`../../scripts/ci/`](../../scripts/ci/) | Public system build and private BOOT input/build tooling. |
 | [`tests/`](tests/), [`../../ztmetro/modemd/tests/`](../../ztmetro/modemd/tests/) | Interface, parser, UI, PIN, APN, call-state and input regressions. |
 
