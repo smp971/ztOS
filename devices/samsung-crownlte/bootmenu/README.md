@@ -2,24 +2,32 @@
 
 This is a **prototype, not a hardware-accepted dual boot release**.
 It is not enabled by the standard image build, installer or device layer.
-The first prototype is installed on the test phone. Default ztOS boot and
-Samsung dynamic-tree capture passed live. The user did not see the menu;
-its display and internal Android boot still need work. No Android partition
-layout changes are needed.
+Prototype 4 is installed for testing. Default ztOS boot and Samsung dynamic-tree
+capture passed with the earlier prototypes. The menu became visible after the
+DECON global/window shadow-update request was added, but button selection did
+not work. The corrected selector reads GPA0/GPA2 at their Exynos9810 offsets
+after the ETC1 bank and uses the board's fixed 26 MHz counter frequency:
+Samsung's bootloader does not initialize `CNTFRQ_EL0`. Font scale and prefix
+spacing now agree. Physical button selection and internal Android boot are
+still pending. No Android partition layout changes are needed.
 
-A follow-up source change adds explicit framebuffer cache cleaning, a panel
-transfer trigger and larger menu text. It has not yet been rebuilt or tested
-on the phone: the USB connection changed back to an Android/Recovery identity
-after the first ztOS startup, and reset logs are pending. The cause of that
-transition is not established. Do not treat the first successful startup as
-extended stability acceptance.
+Prototype 4's live trace confirmed raw `CNTFRQ_EL0=0`, the fixed 26 MHz
+frequency, an 8.000-second menu wait and a completed DECON shadow update.
+That boot selected the default ztOS; no Android handoff was attempted.
+
+Recovery logs show clean storage shutdown and an explicit session command to
+reboot to recovery after a sensor-hub failure. They do not demonstrate a kernel
+panic or hardware-watchdog reset. A later prototype-1 ztOS boot ran for over
+eight hours with the hub ready and home/4G registration. Sensor-hub cold-start
+reliability remains a separate issue.
 
 The selector embeds the accepted ztOS Linux 7.1 Image and device tree together
 with the original internally installed LineageOS 24 / Android 17 kernel and
 ramdisk. Only the Android kernel is compressed. The native ARM64 prototype
-build is 43,227,152 bytes, below the 57,671,680-byte BOOT partition limit.
-Decompression reproduced the original Android kernel SHA-256; malformed-input
-and output-boundary tests also passed. This does **not** establish Android boot.
+build is 43,231,248 bytes, below the 57,671,680-byte BOOT partition limit.
+Decompression reproduced the original Android kernel SHA-256. Five native
+tests cover malformed input, output boundaries, section parsing and the DECON
+window/trigger and Crown key/clock policies. This does **not** establish Android boot.
 
 The proposed controls are **Volume down → ztOS**, **Volume up → LineageOS**,
 then **Power → start**. ztOS is the default after eight seconds; the menu has a
@@ -75,6 +83,10 @@ recovery and a verified accepted ztOS BOOT available during these tests.
 ## Sources
 
 - [uniLoader, pinned S9+ tree](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/tree/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3/bootloader/uniLoader), GPL-2.0.
+- [Accepted DECON scanout/update sequence](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/blob/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3/src/gpu/drm/s9p/s9p-decon.c).
+- Crown key banks and timer use the accepted Linux tree's
+  `drivers/pinctrl/samsung/pinctrl-exynos-arm64.c` (`exynos9810_pin_banks0`)
+  and `arch/arm64/boot/dts/exynos/exynos9810.dtsi` (`timer/clock-frequency`).
 - Unmodified `puff.c` / `puff.h` by Mark Adler, zlib 1.3.1 commit
   [`51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf`](https://github.com/madler/zlib/tree/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf/contrib/puff).
   The original license is retained in `puff.h`. `setjmp.h` supplies GCC's

@@ -7,6 +7,8 @@
 #include <main/boot.h>
 #include "inflate.h"
 #include "payload.h"
+#include "crown-display.h"
+#include "crown-board.h"
 
 extern unsigned char android_kernel[], android_kernel_end[];
 extern unsigned char android_ramdisk[], android_ramdisk_end[];
@@ -35,19 +37,21 @@ static unsigned long ticks(void)
     return t;
 }
 
-static unsigned long frequency(void)
+static unsigned long raw_frequency(void)
 {
     unsigned long f;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
     return f;
 }
 
+static unsigned long frequency(void)
+{
+    return CROWN_COUNTER_HZ;
+}
+
 static unsigned int keys(void)
 {
-    /* GPA0[3:4] volume, GPA2[4] power; read existing sboot pin setup. */
-    unsigned int v = ~REG32(0x14050004);
-    unsigned int p = ~REG32(0x14050044);
-    return ((v >> 3) & 1) | (((v >> 4) & 1) << 1) | (((p >> 4) & 1) << 2);
+    return crown_keys_decode(REG32(CROWN_GPA0_DAT), REG32(CROWN_GPA2_DAT));
 }
 
 static void clean_range(void *start, unsigned long n)
@@ -63,14 +67,37 @@ static void clean_range(void *start, unsigned long n)
 
 static void present_menu(void)
 {
+    unsigned int request;
+    unsigned long until, f = frequency();
+    int chosen;
     if (!fb_info)
         return;
-    /* sboot can leave data caching enabled. Make console writes visible to
-     * scanout, then request the next command-mode panel transfer. */
+    /* Adopt sboot's existing scanout without changing its DMA address,
+     * geometry, clocks, panel commands or power. This is the same handshake
+     * used by the accepted s9p-decon page-flip driver. */
     clean_range(fb_info->address, (unsigned long)fb_info->width *
                 fb_info->height * fb_info->stride);
-    REG32(0x16030070) = 0x1281;
+    request = crown_decon_update_request(REG32(0x16030214));
+    chosen = fdt_path_offset(linux_tree, "/chosen");
+    if (chosen >= 0) {
+        fdt_setprop_u32(linux_tree, chosen, "zboot,menu-window-mask", request);
+        fdt_setprop_u32(linux_tree, chosen, "zboot,menu-dma-base", REG32(0x16071040));
+    }
+    if (!request || f < 1000 || f > 1000000000UL)
+        return;
+    REG32(0x16030070) = crown_decon_unmask(REG32(0x16030070));
+    until = ticks() + f / 20;
+    while (REG32(0x16030060) && ticks() < until) {}
+    if (!REG32(0x16030060)) {
+        REG32(0x16030060) = request;
+        __asm__ volatile("dsb sy" : : : "memory");
+        REG32(0x16030070) = crown_decon_unmask(REG32(0x16030070));
+        until = ticks() + f / 20;
+        while (REG32(0x16030060) && ticks() < until) {}
+    }
     __asm__ volatile("dsb sy" : : : "memory");
+    if (chosen >= 0)
+        fdt_setprop_u32(linux_tree, chosen, "zboot,menu-shadow-latched", REG32(0x16030060) == 0);
 }
 
 static int prepare_android(void *sboot_fdt)
@@ -152,15 +179,21 @@ void crown_boot_menu(void **linux_fdt, void *sboot_fdt)
     *linux_fdt = linux_tree;
     chosen = fdt_path_offset(linux_tree, "/chosen");
     if (chosen >= 0) {
-        fdt_setprop_string(linux_tree, chosen, "zboot,bootmenu-version", "crown-prototype-2");
+        fdt_setprop_string(linux_tree, chosen, "zboot,bootmenu-version", "crown-prototype-4");
         fdt_setprop_u32(linux_tree, chosen, "zboot,android-fdt-valid", android_valid);
         fdt_setprop_u64(linux_tree, chosen, "zboot,sboot-fdt-address", (unsigned long)sboot_fdt);
         fdt_setprop_u32(linux_tree, chosen, "zboot,menu-framebuffer-ready", fb_info != 0);
+        fdt_setprop_u64(linux_tree, chosen, "zboot,counter-frequency-raw", raw_frequency());
+        fdt_setprop_u32(linux_tree, chosen, "zboot,counter-frequency", f);
+        fdt_setprop_u32(linux_tree, chosen, "zboot,menu-key-initial", previous);
     }
     if (fb_info) {
+        unsigned long n = (unsigned long)fb_info->width * fb_info->height, i;
+        unsigned int *pixels = fb_info->address;
+        fb_info->scale = 4;
         fb_info->scale_f = 4;
-        memset(fb_info->address, 0, (unsigned long)fb_info->width *
-                fb_info->height * fb_info->stride);
+        for (i = 0; i < n; i++)
+            pixels[i] = 0xff101418U;
     }
     printk(KERN_INFO, "\nGALAXY NOTE9 - BOOT MENU\n\n");
     printk(KERN_INFO, "Volume down: ztOS (default)\n");
@@ -173,6 +206,8 @@ void crown_boot_menu(void **linux_fdt, void *sboot_fdt)
     if (f < 1000 || f > 1000000000UL)
         return; /* Keep default if the generic timer isn't usable. */
     start = ticks();
+    if (chosen >= 0)
+        fdt_setprop_u64(linux_tree, chosen, "zboot,menu-ticks-start", start);
     last_pet = start;
     changed = start;
     deadline = start + f * 30;
@@ -201,8 +236,15 @@ void crown_boot_menu(void **linux_fdt, void *sboot_fdt)
         if (pressed & 4)
             break;
     }
+    if (chosen >= 0) {
+        fdt_setprop_u64(linux_tree, chosen, "zboot,menu-ticks-end", ticks());
+        fdt_setprop_u32(linux_tree, chosen, "zboot,menu-key-last", previous);
+        fdt_setprop_string(linux_tree, chosen, "zboot,selected-os", selected ? "android" : "ztos");
+    }
     if (selected) {
         ret = start_android();
+        if (chosen >= 0)
+            fdt_setprop_u32(linux_tree, chosen, "zboot,android-error", ret);
         printk(KERN_ERR, "Android handoff failed (%d), starting ztOS.\n", ret);
     }
     REG32(0x10060008) = 23805;

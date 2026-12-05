@@ -49,7 +49,7 @@ Status updated **5 December 2026**.
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
 | Suspend | Not ready | Independent deep-sleep and wake reliability remain separate work. |
-| Internal Android dual boot | Prototype under test | Default ztOS boot through the selector and dynamic Samsung tree capture passed live. The user did not see the menu; display, selection and internal Android boot remain unaccepted. |
+| Internal Android dual boot | Prototype under test | Default ztOS boot, dynamic Samsung tree capture and a visible menu passed. The fixed 26 MHz timer and panel update are confirmed; physical selection and internal Android boot remain unaccepted. |
 
 ## Voice calls
 
@@ -175,8 +175,8 @@ ztOS is the default test system. Original Android partitions and the existing
 Lineage Recovery remain available, with original BOOT/recovery references kept
 locally. An optional [Lineage/ztOS menu prototype](bootmenu/README.md) has been
 compiled separately and installed on the test phone. Default ztOS startup and
-Samsung tree capture passed; **the visible menu and internal Android boot
-remain unaccepted**. The menu is not enabled by the standard build.
+Samsung tree capture and menu display passed; **button selection and internal
+Android boot remain unaccepted**. The menu is not enabled by the standard build.
 Do not format USERDATA or replace partitions with a loop image. The storage
 helper supports checked online growth of the state file; Settings → storage
 shows the writable volume separately from the shared Android storage pool.

@@ -87,7 +87,7 @@ def main():
             if b'\0' not in b and b'\r\n' in b:
                 p.write_bytes(b.replace(b'\r\n', b'\n'))
     tools = Path(__file__).resolve().parent
-    for name in ['crown-menu.c', 'inflate.c', 'inflate.h', 'puff.c', 'puff.h', 'setjmp.h']:
+    for name in ['crown-menu.c', 'crown-display.h', 'crown-board.h', 'inflate.c', 'inflate.h', 'puff.c', 'puff.h', 'setjmp.h']:
         (out / 'main' / name).write_bytes((tools / name).read_bytes().replace(b'\r\n', b'\n'))
     (out / 'main/payload.h').write_text(
         f'#define CROWN_ANDROID_KERNEL_SIZE {len(a["kernel"])}UL\n'
