@@ -2,6 +2,7 @@
 /* Experimental Note9 cold-boot selector. No storage or partition writes. */
 #include <string.h>
 #include <lib/debug.h>
+#include <lib/simplefb.h>
 #include <lib/libfdt/libfdt.h>
 #include <main/boot.h>
 #include "inflate.h"
@@ -12,6 +13,7 @@ extern unsigned char android_ramdisk[], android_ramdisk_end[];
 static unsigned char android_fdt[524288] __attribute__((aligned(8)));
 static unsigned char linux_tree[65536] __attribute__((aligned(8)));
 static int android_valid;
+extern struct video_info *fb_info;
 
 #define REG32(a) (*(volatile unsigned int *)(unsigned long)(a))
 #define ANDROID_ENTRY 0x80080000UL
@@ -56,6 +58,18 @@ static void clean_range(void *start, unsigned long n)
     a = (unsigned long)start & ~(line - 1);
     for (; a < end; a += line)
         __asm__ volatile("dc cvac, %0" : : "r"(a) : "memory");
+    __asm__ volatile("dsb sy" : : : "memory");
+}
+
+static void present_menu(void)
+{
+    if (!fb_info)
+        return;
+    /* sboot can leave data caching enabled. Make console writes visible to
+     * scanout, then request the next command-mode panel transfer. */
+    clean_range(fb_info->address, (unsigned long)fb_info->width *
+                fb_info->height * fb_info->stride);
+    REG32(0x16030070) = 0x1281;
     __asm__ volatile("dsb sy" : : : "memory");
 }
 
@@ -138,9 +152,15 @@ void crown_boot_menu(void **linux_fdt, void *sboot_fdt)
     *linux_fdt = linux_tree;
     chosen = fdt_path_offset(linux_tree, "/chosen");
     if (chosen >= 0) {
-        fdt_setprop_string(linux_tree, chosen, "zboot,bootmenu-version", "crown-prototype-1");
+        fdt_setprop_string(linux_tree, chosen, "zboot,bootmenu-version", "crown-prototype-2");
         fdt_setprop_u32(linux_tree, chosen, "zboot,android-fdt-valid", android_valid);
         fdt_setprop_u64(linux_tree, chosen, "zboot,sboot-fdt-address", (unsigned long)sboot_fdt);
+        fdt_setprop_u32(linux_tree, chosen, "zboot,menu-framebuffer-ready", fb_info != 0);
+    }
+    if (fb_info) {
+        fb_info->scale_f = 4;
+        memset(fb_info->address, 0, (unsigned long)fb_info->width *
+                fb_info->height * fb_info->stride);
     }
     printk(KERN_INFO, "\nGALAXY NOTE9 - BOOT MENU\n\n");
     printk(KERN_INFO, "Volume down: ztOS (default)\n");
@@ -149,6 +169,7 @@ void crown_boot_menu(void **linux_fdt, void *sboot_fdt)
     printk(KERN_INFO, "Selected: ztOS. Starts after 8 seconds.\n");
     if (!android_valid)
         printk(KERN_WARNING, "Android unavailable: Samsung boot tree not validated.\n");
+    present_menu();
     if (f < 1000 || f > 1000000000UL)
         return; /* Keep default if the generic timer isn't usable. */
     start = ticks();
@@ -170,10 +191,12 @@ void crown_boot_menu(void **linux_fdt, void *sboot_fdt)
             selected = 0;
             changed = now;
             printk(KERN_INFO, "Selected: ztOS\n");
+            present_menu();
         } else if ((pressed & 1) && android_valid) {
             selected = 1;
             changed = now;
             printk(KERN_INFO, "Selected: LineageOS / Android\n");
+            present_menu();
         }
         if (pressed & 4)
             break;

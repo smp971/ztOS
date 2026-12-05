@@ -139,7 +139,8 @@ import hashlib,json,subprocess
 p=Path('crownlte-dualboot.img');b=p.read_bytes()
 assert len(b)<57671680 and b[:8]==b'ANDROID!' and b.endswith(b'SEANDROIDENFORCE')
 symbols={line.split()[2]:int(line.split()[0],16) for line in subprocess.check_output(['nm','uniLoader.o'],text=True).splitlines() if len(line.split())==3}
-assert symbols['_reloc_size']%16==0 and 0x87000000+symbols['_reloc_size']<0x90000000
+# Samsung's dynamic FDT was captured at 0x8a000000 in the first test.
+assert symbols['_reloc_size']%16==0 and 0x87000000+symbols['_reloc_size']<0x8a000000
 r=json.loads(Path('payload.json').read_text());r.update(image_sha256=hashlib.sha256(b).hexdigest(),image_bytes=len(b),reloc_size=symbols['_reloc_size'])
 Path('build-result.json').write_text(json.dumps(r,indent=2)+'\\n')
 print('EXPERIMENTAL_BOOT_IMAGE_BUILT_NOT_INSTALLED',r['image_sha256'],len(b))

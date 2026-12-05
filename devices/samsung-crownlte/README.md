@@ -44,12 +44,12 @@ Status updated **5 December 2026**.
 | Notification LED | Works | Red, green and blue physically confirmed. |
 | Battery and charging | Partial | Gauge reporting and requested 1 A current limits tested. Suspend, idle consumption and continuous thermal behavior need more validation. |
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
-| microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks and automatic mounting after reader restart passed. About 3.1 MB/s in the accepted legacy PIO mode; cold boot and other filesystems remain separate tests. |
+| microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks, reader restart and mounting after a full reboot passed. About 3.1 MB/s in the accepted legacy PIO mode; other filesystems remain separate tests. |
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
 | Suspend | Not ready | Independent deep-sleep and wake reliability remain separate work. |
-| Internal Android dual boot | Compiled prototype | The optional preboot selector fits BOOT and its Android decompressor reproduces the original kernel. Menu controls, dynamic Samsung tree capture and booting both systems still require hardware acceptance. |
+| Internal Android dual boot | Prototype under test | Default ztOS boot through the selector and dynamic Samsung tree capture passed live. The user did not see the menu; display, selection and internal Android boot remain unaccepted. |
 
 ## Voice calls
 
@@ -174,8 +174,9 @@ Android USERDATA (F2FS)
 ztOS is the default test system. Original Android partitions and the existing
 Lineage Recovery remain available, with original BOOT/recovery references kept
 locally. An optional [Lineage/ztOS menu prototype](bootmenu/README.md) has been
-compiled separately; it is **not yet installed or hardware accepted** and is
-not enabled by the standard build.
+compiled separately and installed on the test phone. Default ztOS startup and
+Samsung tree capture passed; **the visible menu and internal Android boot
+remain unaccepted**. The menu is not enabled by the standard build.
 Do not format USERDATA or replace partitions with a loop image. The storage
 helper supports checked online growth of the state file; Settings → storage
 shows the writable volume separately from the shared Android storage pool.

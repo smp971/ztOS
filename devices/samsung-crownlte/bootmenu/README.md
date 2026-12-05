@@ -1,9 +1,18 @@
 # Experimental Note9 boot selector
 
-This is a **compiled prototype, not a hardware-accepted dual boot release**.
+This is a **prototype, not a hardware-accepted dual boot release**.
 It is not enabled by the standard image build, installer or device layer.
-The accepted ztOS BOOT remains the installed default until a separate hardware
-test. No Android partition layout changes are needed.
+The first prototype is installed on the test phone. Default ztOS boot and
+Samsung dynamic-tree capture passed live. The user did not see the menu;
+its display and internal Android boot still need work. No Android partition
+layout changes are needed.
+
+A follow-up source change adds explicit framebuffer cache cleaning, a panel
+transfer trigger and larger menu text. It has not yet been rebuilt or tested
+on the phone: the USB connection changed back to an Android/Recovery identity
+after the first ztOS startup, and reset logs are pending. The cause of that
+transition is not established. Do not treat the first successful startup as
+extended stability acceptance.
 
 The selector embeds the accepted ztOS Linux 7.1 Image and device tree together
 with the original internally installed LineageOS 24 / Android 17 kernel and
@@ -44,6 +53,13 @@ python3 devices/samsung-crownlte/bootmenu/prepare.py \
 cd /private/new-bootmenu-stage
 sh build.sh
 ```
+
+In the first ztOS boot, Samsung supplied the dynamic FDT at `0x8a000000` and
+the Android-tree preflight returned valid. The build gate keeps the relocated
+loader, BSS and stack below that address. The same kernel/module identity,
+Wi-Fi, home/4G registration and persistent kit were confirmed after startup.
+The FAT32 SD card also mounted automatically read/write after the reboot.
+These observations do not establish that the Android handoff works.
 
 The loader checkout must be clean at
 `bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3`. The output directory must not exist.
