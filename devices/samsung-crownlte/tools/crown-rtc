@@ -1,0 +1,47 @@
+#!/usr/bin/python3
+"""Load a matched Crown RTC without programming time, alarms or suspend."""
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+MODULE = Path('/usr/local/lib/crownlte/rtc/crown-rtc.ko')
+
+
+def verify(config, release, build, data):
+    canonical = '\n'.join(sorted(line for line in config.splitlines() if line.startswith('CONFIG_'))) + '\n'
+    if build['release'] != release or build['config_sha256'] != hashlib.sha256(canonical.encode()).hexdigest():
+        raise ValueError('RTC kernel identity mismatch')
+    if data[:4] != b'\x7fELF' or data[18:20] != b'\xb7\0' or build['module_sha256'] != hashlib.sha256(data).hexdigest():
+        raise ValueError('RTC module payload mismatch')
+
+
+def trusted(path):
+    info = path.stat()
+    if path.is_symlink() or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError('Untrusted Crown RTC file')
+
+
+def main():
+    if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+        raise ValueError('Not Crown')
+    subprocess.run(['/usr/local/sbin/crown-kernel-match'], check=True, timeout=5)
+    metadata = MODULE.with_suffix('.build.json')
+    trusted(MODULE)
+    trusted(metadata)
+    verify(gzip.decompress(Path('/proc/config.gz').read_bytes()).decode(), os.uname().release,
+           json.loads(metadata.read_text()), MODULE.read_bytes())
+    if Path('/sys/module/crown_rtc').exists():
+        return
+    if list(Path('/sys/class/rtc').glob('rtc*')):
+        raise ValueError('Another RTC is already registered')
+    subprocess.run(['insmod', str(MODULE)], check=True, timeout=10)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, KeyError, OSError) as error:
+        raise SystemExit(str(error))

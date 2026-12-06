@@ -94,6 +94,7 @@
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_tablet_tool.h>
 #include "core/sim-state.h"
+#include "core/power-key.h"
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layer.h>
 #include <wlr/types/wlr_buffer.h>
@@ -389,6 +390,7 @@ struct started {
 };
 
 struct zt_server;
+static void power_menu_open(struct zt_server *server);
 
 struct zt_toplevel {
 	struct wl_list link;	/* zt_server.toplevels, most recently shown first */
@@ -510,6 +512,7 @@ static bool dots(void) {
 
 enum touch_role {
 	ROLE_NONE,
+	ROLE_POWER_MENU,
 	ROLE_CLIENT,	/* forwarded to the app under the finger */
 	ROLE_START,	/* tapping or scrolling the Start screen */
 	ROLE_CLOSE,	/* started at the left edge over an app */
@@ -970,6 +973,10 @@ struct zt_server {
     char auth_password[512], auth_status[160], auth_read[1024];
     size_t auth_len, auth_read_len;
 	bool dialog_open;
+	bool dialog_power_menu;
+	struct power_key_state power_key;
+	struct zt_keyboard *power_keyboard;
+	struct wl_event_source *power_key_timer;
 	float dialog_y;			/* 0 shown, -dialog_h out of sight */
 	double dialog_h;
 	char dialog_title[96];
@@ -15135,8 +15142,10 @@ static void draw_dialog(struct zt_server *server) {
 		}
 	}
 	server->dialog_stacked = stack_buttons;
+	if (server->dialog_power_menu) stack_buttons = server->dialog_stacked = true;
 
 	double total_h = stack_buttons ? (btn_y + 2 * btn_h + 12.0 + 20.0) : (btn_y + btn_h + 20.0);
+	if (server->dialog_power_menu) total_h += btn_h + 12.0;
 
 	server->dialog_h = total_h;
 	server->dialog_btn_y = btn_y;
@@ -15205,6 +15214,12 @@ static void draw_dialog(struct zt_server *server) {
 		draw_text(cr, server->dialog_btn1, FONT_REGULAR, 15.0, pad, btn_y, content_w, btn_h, true);
 	}
 
+    if (server->dialog_power_menu) {
+        double cancel_y=btn_y+2*(btn_h+12.0);
+        cairo_set_source_rgb(cr,ink,ink,ink);
+        cairo_rectangle(cr,pad,cancel_y,content_w,btn_h);cairo_stroke(cr);
+        draw_text(cr,"Cancel",FONT_REGULAR,15.0,pad,cancel_y,content_w,btn_h,true);
+    }
     if (server->auth_active) {
         if (light) cairo_set_source_rgb(cr, .78, .78, .78);
         else cairo_set_source_rgb(cr, .3, .3, .3);
@@ -15246,7 +15261,9 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
         auth_finish(server); return;
     }
 	wlr_log(WLR_INFO, "dialog: executing action '%s'", act);
-	if (strcmp(act, "reboot_recovery") == 0) {
+	if (!strcmp(act, "power_off") || !strcmp(act, "power_restart")) {
+		run_detached("sudo", "-n", "/usr/bin/systemctl", !strcmp(act,"power_off") ? "poweroff" : "reboot");
+	} else if (strcmp(act, "reboot_recovery") == 0) {
 		pipe_tell("/run/ztoscoru.ctl", "reboot_recovery\n");
 		run_detached("reboot", "recovery", NULL, NULL);
 		run_detached("systemctl", "reboot", NULL, NULL);
@@ -15266,6 +15283,7 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
 static void dialog_show(struct zt_server *server, const char *title, const char *text,
 		const char *btn1, const char *act1, const char *btn2, const char *act2) {
     if (server->auth_active && (!act1 || strcmp(act1, "auth_submit"))) return;
+	server->dialog_power_menu = act1 && !strcmp(act1,"power_off");
 	snprintf(server->dialog_title, sizeof(server->dialog_title), "%s", title ? title : "Dialog");
 	snprintf(server->dialog_text, sizeof(server->dialog_text), "%s", text ? text : "");
 	snprintf(server->dialog_btn1, sizeof(server->dialog_btn1), "%s", btn1 ? btn1 : "ok");
@@ -15409,6 +15427,7 @@ static void tone_rgb(int kelvin, float rgb[3]) {
  * are scheduled; the power key brings it back. */
 static void screen_set(struct zt_server *server, bool on) {
 	if (!on) {
+		if (server->dialog_power_menu) dialog_close(server);
 		server->dm_hidden = 1;	/* the DotMatrix home boots again when it is next seen */
 		server->prox_blank = false;	/* dark already, or about to be: a proper off now */
 	}
@@ -16712,6 +16731,12 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		return;
 	}
     if (server->auth_active && py >= server->height-NAV_H) { p->role = ROLE_NONE; return; }
+	if (server->dialog_power_menu && server->dialog_open) {
+		p->role = ROLE_POWER_MENU;
+		p->index = power_menu_hit(x-area_x(server),y-server->dialog_y,area_w(server),server->dialog_btn_y,server->dialog_btn_h);
+		if (y>server->dialog_y+server->dialog_h) dialog_close(server);
+		return;
+	}
 	if (server->dialog_open && server->dialog_y > (float)-server->dialog_h + 10.0f &&
             !(server->auth_active && server->osk_visible && y >= view_h(server)-inset_bottom(server)-server->osk_h)) {
 		if (y >= server->dialog_y && y <= server->dialog_y + server->dialog_h) {
@@ -17220,6 +17245,8 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		server->drag_until = now_ms() + 100;
 	}
 	switch (p->role) {
+	case ROLE_POWER_MENU:
+		break; /* Record the release position; actions never run on motion. */
 	case ROLE_DESK_DIV:
 		desk_touch_update(server, p, x, y, time);
 		break;
@@ -17568,6 +17595,16 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		return;
 	}
 	switch (p->role) {
+	case ROLE_POWER_MENU:
+		if (server->dialog_power_menu && server->dialog_open) {
+			int up=power_menu_hit(p->x-area_x(server),p->y-server->dialog_y,area_w(server),server->dialog_btn_y,server->dialog_btn_h);
+			if (power_menu_commit(p->index,up,cancelled)) {
+				hap(server,HAP_TAP,HG_SYSTEM);
+				if (up<2) dialog_handle_action(server,up==0?"power_off":"power_restart");
+				dialog_close(server);
+			}
+		}
+		break;
 	case ROLE_DESK_DIV:
 		desk_touch_end(server, p, time);
 		break;
@@ -18955,6 +18992,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 		}
 	} else if (!strcmp(line, "ringing on") || !strcmp(line, "ringing off")) {
 		server->ringing = !strcmp(line, "ringing on");
+		if (server->ringing && server->dialog_power_menu) dialog_close(server);
 		if (!server->ringing) server->ring_silenced = false;
 	} else if (!strcmp(line, "calltest hide")) {
 		/* the made-up call ends: the phone says "call ended", flips its
@@ -19327,6 +19365,10 @@ static void ctl_command(struct zt_server *server, char *line) {
 		if (sscanf(line + 12, "%23s %d", app, &on) == 2) {
 			call_app_set(server, app, on != 0);
 		}
+	} else if (!strcmp(line,"power-menu")) {
+		power_menu_open(server);
+	} else if (!strcmp(line,"power-menu cancel")) {
+		if (server->dialog_power_menu) dialog_close(server);
 	} else if (strncmp(line, "screen off", 10) == 0) {
 		screen_set(server, false);
 	} else if (strncmp(line, "screen on", 9) == 0) {
@@ -19533,6 +19575,21 @@ static int hwkey_nav(uint32_t keycode) {
 	return -1;
 }
 
+static void power_menu_open(struct zt_server *server) {
+	if (server->auth_active) auth_finish(server);
+	screen_set(server,true);
+	activity(server);
+	dialog_show(server,"Power","Turn off or restart this phone.","Power off","power_off","Restart","power_restart");
+	wlr_log(WLR_INFO,"power: menu opened");
+}
+
+static int power_key_held_fired(void *data) {
+	struct zt_server *server=data;
+	if (server->ringing) { power_key_cancel(&server->power_key); return 0; }
+	if (power_key_held(&server->power_key,now_ms())==POWER_KEY_MENU) power_menu_open(server);
+	return 0;
+}
+
 static int hwkey_held_fired(void *data) {
 	struct zt_server *server = data;
 	if (server->hwkey_held >= 0 && !server->hwkey_long) {
@@ -19636,15 +19693,25 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		return;
 	}
 	if (event->keycode == KEY_POWER) {
-		/* the power key sleeps and wakes the screen, and goes no further */
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-			/* blank at the ear: the screen goes off properly (the display
-			 * is already dark; screen_set does the rest) */
+			if (server->power_key.down) return;
+			server->power_keyboard=keyboard;
 			server->prox_blank = false;
 			server->prox_guard_until = 0;
-			screen_set(server, !server->screen_on);
-			if (server->screen_on) {
+			if (power_key_down(&server->power_key,now_ms(),server->screen_on)==POWER_KEY_WAKE) {
+				screen_set(server,true);
 				activity(server);
+			}
+			wl_event_source_timer_update(server->power_key_timer,POWER_HOLD_MS);
+		} else if (server->power_keyboard==keyboard) {
+			wl_event_source_timer_update(server->power_key_timer,0);
+			server->power_keyboard=NULL;
+			enum power_key_action action=power_key_up(&server->power_key,now_ms());
+			if (action==POWER_KEY_MENU && !server->ringing) power_menu_open(server);
+			else if (action==POWER_KEY_TOGGLE) {
+				if (server->dialog_power_menu) dialog_close(server);
+				screen_set(server,!server->screen_on);
+				if (server->screen_on) activity(server);
 			}
 		}
 		return;
@@ -19662,6 +19729,11 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		}
 	}
 	int nav = hwkey_nav(event->keycode);
+	if (server->dialog_power_menu && server->dialog_open) {
+		if ((nav==NAV_BACK || event->keycode==KEY_ESC) && event->state==WL_KEYBOARD_KEY_STATE_PRESSED)
+			dialog_close(server);
+		return;
+	}
 	if (nav == NAV_START && !server->screen_on &&
 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		/* home wakes the screen, as the power key does */
@@ -19736,6 +19808,11 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 
 static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, destroy);
+	if (keyboard->server->power_keyboard==keyboard) {
+		power_key_cancel(&keyboard->server->power_key);
+		keyboard->server->power_keyboard=NULL;
+		wl_event_source_timer_update(keyboard->server->power_key_timer,0);
+	}
 	wl_list_remove(&keyboard->modifiers.link);
 	wl_list_remove(&keyboard->key.link);
 	wl_list_remove(&keyboard->destroy.link);
@@ -24766,6 +24843,9 @@ static int render_to_files(struct zt_server *server, const char *dir) {
     draw_dialog(server);
     server->auth_active = false;
     server->dialog_open = false;
+	g_dump_name = "power-menu";
+	dialog_show(server,"Power","Turn off or restart this phone.","Power off","power_off","Restart","power_restart");
+	server->dialog_open = server->dialog_power_menu = false;
 	g_dump_name = "keyboard";
 	server->osk_terminal = false;
 	osk_layout(server);
@@ -25017,6 +25097,7 @@ int main(int argc, char *argv[]) {
 
 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
+	server.power_key_timer = wl_event_loop_add_timer(server.loop, power_key_held_fired, &server);
 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
 	server.repeat_index = -1;

@@ -45,7 +45,7 @@ ZTMETRO_VERSION := $(shell tr -d ' \n' < VERSION 2>/dev/null)
 ZTMETRO_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 VERSION_FLAGS = -DZTMETRO_VERSION='"$(ZTMETRO_VERSION)"' -DZTMETRO_COMMIT='"$(ZTMETRO_COMMIT)"'
 
-ztmetro: ztmetro.c core/sim-state.h auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
+ztmetro: ztmetro.c core/sim-state.h core/power-key.h auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(VERSION_FLAGS) $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
 
@@ -126,7 +126,10 @@ sensord/ztoscsf-sensord: sensord/ztoscsf-sensord.c
 modemd/ztoscorenetworkingd: modemd/ztoscorenetworkingd.c core/sim-state.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ modemd/ztoscorenetworkingd.c
 
-.PHONY: check-sim-pin check-call-state check-sim-radio
+.PHONY: check-sim-pin check-call-state check-sim-radio check-power-key
+check-power-key:
+	$(CC) -std=c11 -Wall -Wextra -Werror -o /tmp/ztmetro-power-key-test tests/power-key.c
+	/tmp/ztmetro-power-key-test
 check-sim-radio:
 	$(CC) -O2 -Wall -Wno-unused-parameter -o /tmp/ztos-sim-radio-test modemd/tests/sim-radio-state.c -Wl,--wrap=system -Wl,--wrap=fopen -Wl,--wrap=open
 	/tmp/ztos-sim-radio-test

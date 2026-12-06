@@ -1,0 +1,13 @@
+[Unit]
+Description=Crown matched RTC calendar and wake-alarm device
+ConditionPathExists=/usr/local/lib/crownlte/rtc/crown-rtc.ko
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crown-rtc
+RemainAfterExit=yes
+TimeoutStartSec=15
+# The kernel's alarmtimer may pin its RTC until reboot. No live unload.
+
+[Install]
+WantedBy=multi-user.target

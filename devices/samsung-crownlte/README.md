@@ -21,11 +21,11 @@ Other Note9 variants and board revisions have not been accepted by this port.
 These entries describe the installed prototype and accumulated physical tests.
 A successful CI build verifies compilation and packaging, not hardware behavior.
 Detailed evidence and earlier bring-up stages are in [BRINGUP.md](BRINGUP.md).
-Status updated **5 December 2026**.
+Status updated **6 December 2026**.
 
 | Component | State | What has been confirmed / what remains |
 |---|---|---|
-| Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed after the matched 14-module update. |
+| Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed with the matched hardware kit. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |
 | USB administration | Partial | CDC-NCM network/DHCP, SSH and USB serial console work. NCM traffic stalled during the call session; serial remained usable and rebinding the gadget restored the link. |
@@ -43,12 +43,13 @@ Status updated **5 December 2026**.
 | Haptics | Works | Physical vibration and OSIAL requests confirmed. |
 | Notification LED | Works | Red, green and blue physically confirmed. |
 | Battery and charging | Partial | Gauge reporting and requested 1 A current limits tested. Suspend, idle consumption and continuous thermal behavior need more validation. |
+| Power key and menu | Basic use accepted | Short Power screen-off/wake with working touch, and the 900 ms hold menu with Cancel physically confirmed. Power off/Restart use systemd; the actual shutdown/reboot menu actions still need acceptance. |
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
 | microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks, reader restart and mounting after a full reboot passed. About 3.1 MB/s in the accepted legacy PIO mode; other filesystems remain separate tests. |
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
-| Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
+| Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. The saved tree identifies the S5K5F1 iris sensor, but the live camera pipeline is absent; see [IRIS.md](IRIS.md). |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
-| Suspend | Not ready | Independent deep-sleep and wake reliability remain separate work. |
+| Suspend / RTC | Screen-off accepted; suspend not ready | Matched Crown RTC loaded and two awake alarms delivered. Only s2idle is exposed, with no CPU-idle driver selected; automatic suspend remains disabled. See [SLEEP.md](SLEEP.md). |
 | Internal Android dual boot | Prototype under test | Default ztOS boot, dynamic Samsung tree capture and a visible menu passed. The fixed 26 MHz timer and panel update are confirmed; physical selection and internal Android boot remain unaccepted. |
 
 ## Voice calls
@@ -187,7 +188,7 @@ shows the writable volume separately from the shared Android storage pool.
 |---|---|
 | [`layer.sh`](layer.sh), [`vendor/ztos/`](vendor/ztos/) | Crown userspace policy and ztOSIAL device backends. |
 | [`overlay/`](overlay/), [`tools/`](tools/) | Services, audio policy, SDK launchers, device helpers and diagnostics. |
-| [`modules/nfc/`](modules/nfc/), [`modules/spen/`](modules/spen/), [`modules/torch/`](modules/torch/), [`modules/sd/`](modules/sd/) | Optional Crown peripheral modules with kernel/configuration checks. |
+| [`modules/nfc/`](modules/nfc/), [`modules/spen/`](modules/spen/), [`modules/torch/`](modules/torch/), [`modules/sd/`](modules/sd/), [`modules/rtc/`](modules/rtc/) | Optional Crown peripheral modules with kernel/configuration checks. |
 | [`../../apps/sim-toolkit/`](../../apps/sim-toolkit/) | SDK SIM dashboard, signal history and explicit PIN/APN controls. |
 | [`../../kernel/`](../../kernel/) | Device-tree generation and Crown touch/charging/kernel patches. |
 | [`../../initramfs/`](../../initramfs/) | Loop-root/state setup and Crown shutdown/power helpers. |
