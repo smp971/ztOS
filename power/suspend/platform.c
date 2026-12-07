@@ -88,6 +88,11 @@ static uint g4_trace[4];
 static int g4_relatch = -1;
 module_param_array(g4_trace, uint, NULL, 0444);
 module_param(g4_relatch, int, 0444);
+/* Fine-grained read-only trace used while validating Crown's wake handoff. */
+static uint g4_steps[8];
+module_param_array(g4_steps, uint, NULL, 0444);
+static uint g4_wake_steps[8];
+module_param_array(g4_wake_steps, uint, NULL, 0444);
 module_param(prepare_only, bool, 0600);
 MODULE_PARM_DESC(prepare_only, "prepare and restore inside saved CPU context without SMC");
 static unsigned long suspend_enter, resume;
@@ -538,6 +543,7 @@ static int prepare_platform(void)
 	if (num_online_cpus() != 1 || raw_smp_processor_id() != 0)
 		return -EBUSY;
 	g4_trace[0] = readl_relaxed(mapped_base(0x14070000) + 0x408);
+	g4_steps[0] = g4_trace[0];
 	eff = eint_effective = effective_wake();
 	for (i = 0; i < ARRAY_SIZE(usi_base); i++)
 		saved_usi[i] = readl_relaxed(mapped_base(usi_base[i]) + usi_offset[i]);
@@ -548,8 +554,10 @@ static int prepare_platform(void)
 		saved_eint_mask[i] = readl_relaxed(mapped_base(0x14050000) + 0x900 + eint_offset[i]);
 		writel_relaxed(saved_eint_mask[i] | (i == 4 ? 0xff : ((eff >> (i * 8)) & 0xff)), mapped_base(0x14050000) + 0x900 + eint_offset[i]);
 	}
+	g4_steps[1] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	if (eint_filter_analog)
 		fltcon_analog();
+	g4_steps[2] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	saved_eint = readl_relaxed(pmu + 0x60c);
 	saved_eint2 = readl_relaxed(pmu + 0x61c);
 	saved_hint = readl_relaxed(pmu + 0x860);
@@ -559,19 +567,25 @@ static int prepare_platform(void)
 		/* Stock SYS_SLEEP idle-IP masks are all ones. RTC alarm is
 		 * wake-status bit1 (SPI31); retain the independent timed wake. */
 		writel_relaxed(~0U, pmu + 0x3f0 + 4 * i);
+		g4_wake_steps[i * 2] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 		writel_relaxed(i == 0 ? ((usbl2 ? 0xd00d7e7e : 0xd00f7e7e) & ~BIT(1)) :
 			       (i == 3 ? 0 : 0xffff00ff), pmu + wake_offsets[i]);
+		g4_wake_steps[i * 2 + 1] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	}
+	g4_steps[3] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	writel_relaxed(eff, pmu + 0x60c);
 	writel_relaxed(~0U, pmu + 0x61c);
 	writel_relaxed(usbl2 ? 5 : 4, pmu + 0x860);
+	g4_steps[4] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	g4_trace[1] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	prepared = true;
 	early = true;
 	last_restore_error = 0;
 	ret = run_table(1, ZRN_SAVE);
+	g4_steps[5] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	if (!ret)
 		ret = run_table(0, ZRN_HANDLE);
+	g4_steps[6] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	wmb();
 	g4_trace[2] = readl_relaxed(mapped_base(0x14070000) + 0x408);
 	if (ret)

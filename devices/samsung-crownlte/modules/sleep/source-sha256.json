@@ -1,0 +1,9 @@
+{
+  "power/suspend/platform.c": "1e74b506b2ca145c4d31c13db25dabaab01445e80ecfff880062255864578252",
+  "power/hotplug/zrn_hotplug_main.c": "17961c52bb6e726792a1e3c63691feea4bd410c4be3f0aeb13ae21dd18d9609c",
+  "power/suspend/sequence.c": "5b96375ff1803aa5dcf456fbcd0109d39e6ec6d38a38fc39ec04e366cc4ded04",
+  "power/suspend/sequence.h": "949e8aba541adbe18e961b94b06845f5222b9cda74086d986688acef10206b37",
+  "power/suspend/sleep-tables.h": "53e15486936e42b4882219520b35fa0778581e22f5caaae53c479bf1b5212721",
+  "power/suspend/init-memory.h": "f7af5e346bc5ea7ab931872df8dbd4523b3d14187937197adfc7f920f6ba759e",
+  "power/suspend/wdt-resume.h": "4681a1189f950a22b099ec99ab92ce4460e67ed6d73c6472d41fbd41ed3dc308"
+}

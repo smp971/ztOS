@@ -1,0 +1,245 @@
+#!/usr/bin/python3
+"""One explicit Crown suspend trial; never enables automatic sleep."""
+import argparse
+import errno
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+BACKEND = os.environ.get('CROWN_SLEEP_MODULE', 'crown_system_sleep')
+PARAM = Path('/sys/module')/BACKEND/'parameters'
+RTC = Path('/sys/class/rtc/rtc0')
+WIFI = Path('/sys/bus/pci/drivers/brcmfmac')
+WIFI_ID = '0000:01:00.0'
+UFS = Path('/sys/devices/platform/soc@0/11120000.ufs/spm_lvl')
+HOTPLUG = Path('/sys/module/crown_hotplug/parameters/suspend_cluster_off')
+AUDIT = Path('/sys/module/crown_sleep_audit/parameters/state')
+SENSORHUB_SERVICE = 'crown-sensorhub.service'
+CHARGER_ONLINE = Path('/sys/class/power_supply/max77705-charger/online')
+
+
+def write(path, value):
+    # A buffered close can retry a failed sysfs action. Submit it once.
+    data = str(value).encode()
+    fd = os.open(path, os.O_WRONLY | os.O_CLOEXEC)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError(errno.EIO, 'Short sysfs write')
+    finally:
+        os.close(fd)
+
+
+def command(*args):
+    subprocess.run(args, check=True, timeout=25)
+
+
+def user_command(*args):
+    return ['runuser','-u','zerone','--','env','XDG_RUNTIME_DIR=/run/user/1000',
+            'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus','systemctl','--user',*args]
+
+
+def screen(on):
+    fd = os.open('/run/user/1000/ztmetro.ctl', os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        os.write(fd, b'screen on\n' if on else b'screen off\n')
+    finally:
+        os.close(fd)
+
+
+def snapshot():
+    return {'monotonic': time.monotonic(), 'boottime': time.clock_gettime(time.CLOCK_BOOTTIME),
+            'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+            'online_cpus': Path('/sys/devices/system/cpu/online').read_text().strip(),
+            'firmware': AUDIT.read_text().strip(),
+            'rtc_fires': int(Path('/sys/module/crown_rtc/parameters/alarm_fires').read_text()),
+            'backend': {n: (PARAM/n).read_text().strip() for n in
+                        ('dry_run','prepare_only','initialize','entries','attempts',
+                         'last_error','last_restore_error','wake_stat','wake_stat2',
+                         'wake_stat3','eint_before','eint_pending','eint_effective','mif_sleep')},
+            'hub_ready': Path('/sys/class/sec/sensorhub/ready').read_text().strip(),
+            'charger_online': CHARGER_ONLINE.read_text().strip()}
+
+
+def wait_for_unplug(controller):
+    state = Path('/sys/class/udc')/controller/'state'
+    deadline = time.monotonic() + 30
+    unplugged_since = None
+    while time.monotonic() < deadline:
+        now = time.monotonic()
+        if CHARGER_ONLINE.read_text().strip() == '0' and state.read_text().strip() == 'not attached':
+            if unplugged_since is None:
+                unplugged_since = now
+            elif now - unplugged_since >= 2:
+                return
+        else:
+            unplugged_since = None
+        time.sleep(0.2)
+    raise TimeoutError('No stable USB and charger disconnect in 30 seconds')
+
+
+def decode_ap_wake(backend):
+    wake = int(backend['wake_stat'])
+    mask = int(backend['eint_effective'], 16)
+    before = [int(value) for value in backend['eint_before'].split(',')]
+    after = [int(value) for value in backend['eint_pending'].split(',')]
+    active = [f'gpa{group}-{bit}'
+              for group, pending in enumerate(after[:4])
+              for bit in range(8)
+              if pending & 1 << bit and not mask & 1 << (group * 8 + bit)]
+    return {'rtc': bool(wake & 2), 'eint': bool(wake & 1),
+            'unmasked_pending': active,
+            'pmic_pending_at_entry': bool(before[1] & 0x40),
+            'pmic_pending_at_resume': bool(after[1] & 0x40)}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--phase', choices=('dry-run','prepare','ap'), required=True)
+    p.add_argument('--seconds', type=int, choices=range(10,31), default=12)
+    p.add_argument('--result', type=Path, required=True)
+    p.add_argument('--wait-usb-unplug', action='store_true',
+                   help='Wait for physical USB and charger disconnect before an AP trial')
+    p.add_argument('--validate-only', action='store_true')
+    args = p.parse_args()
+    if args.wait_usb_unplug and args.phase != 'ap':
+        p.error('--wait-usb-unplug requires --phase ap')
+    if args.validate_only:
+        print('CROWN_TRIAL_ARGUMENTS_VALID_NO_HARDWARE_ACCESS')
+        return
+    assert BACKEND in ('crown_system_sleep','crown_sleep_fix1','crown_sleep_fix2b','crown_sleep_fix3b','crown_sleep_fix4'), 'Unknown diagnostic backend'
+    assert b'samsung,crownlte' in Path('/proc/device-tree/compatible').read_bytes().split(b'\0')
+    command('/usr/local/sbin/crown-kernel-match')
+    status = dict(s.split('=',1) for s in Path('/run/ztoscorenetworking/status').read_text().splitlines() if '=' in s)
+    assert status.get('call') == 'idle', 'A call prevents this test'
+    assert 'crown-exynos9810-rtc' in (RTC/'name').read_text()
+    assert not (RTC/'wakealarm').read_text().strip(), 'Existing alarm must not be overwritten'
+    assert (PARAM/'mif_sleep').read_text().strip() == 'N'
+    assert (PARAM/'dry_run').read_text().strip() == 'Y'
+    assert Path('/sys/devices/system/cpu/online').read_text().strip() == '0-7'
+    assert Path('/sys/class/sec/sensorhub/ready').read_text().strip() == '1'
+    old_mem = next(v.strip('[]') for v in Path('/sys/power/mem_sleep').read_text().split() if v.startswith('['))
+    old_ufs = UFS.read_text().strip()
+    old_hotplug = HOTPLUG.read_text().strip()
+    old_gicc = (PARAM/'gicc_off').read_text().strip()
+    old_wdt = {name: (PARAM/name).read_text().strip()
+               for name in ('wdt_resume_s', 'wdt_apm_guard_s')}
+    stop_sensorhub = os.environ.get('CROWN_STOP_SENSORHUB') == '1'
+    sensorhub_active = subprocess.run(['systemctl','is-active','--quiet',SENSORHUB_SERVICE]).returncode == 0
+    bound = (WIFI/WIFI_ID).exists()
+    sd_active = subprocess.run(['systemctl','is-active','--quiet','crown-sd.service']).returncode == 0
+    sd_mount = subprocess.run(['mountpoint','-q','/media/sdcard']).returncode == 0
+    audio_units = ('pipewire.socket','pipewire-pulse.socket','pipewire.service','pipewire-pulse.service','wireplumber.service')
+    active_audio = [u for u in audio_units if subprocess.run(user_command('is-active','--quiet',u)).returncode == 0]
+    udc = None
+    controller = ''
+    if args.phase == 'ap':
+        gadgets = [u for u in Path('/sys/kernel/config/usb_gadget').glob('*/UDC') if u.read_text().strip()]
+        assert len(gadgets) == 1, 'Expected one active Crown USB gadget'
+        udc = gadgets[0];controller = udc.read_text().strip()
+    record = {'phase': args.phase, 'seconds': args.seconds,
+              'usb_unplug_trial': args.wait_usb_unplug, 'stage': 'starting', 'cleanup_errors': []}
+
+    def save():
+        with args.result.open('w') as stream:
+            json.dump(record, stream, indent=2);stream.write('\n');stream.flush();os.fsync(stream.fileno())
+    save()
+    if args.wait_usb_unplug:
+        try:
+            record['stage'] = 'waiting-for-unplug'
+            save()
+            wait_for_unplug(controller)
+        except TimeoutError as exc:
+            record['stage'] = 'not-started'
+            record['error'] = str(exc)
+            save()
+            raise
+    error = None
+    alarm_set = False
+    try:
+        screen(False)
+        time.sleep(2)
+        if stop_sensorhub and sensorhub_active:
+            command('systemctl','stop',SENSORHUB_SERVICE)
+        # ABOX's current PM notifier changes ALSA power before task freeze.
+        # Close its users first, otherwise a PipeWire ioctl can wait in D.
+        if active_audio: command(*user_command('stop',*audio_units))
+        if sd_mount: command('systemctl','stop','media-sdcard.mount')
+        if sd_active: command('systemctl','stop','crown-sd.service')
+        if bound:
+            command('ip','link','set','wlp1s0','down')
+            write(WIFI/'unbind', WIFI_ID)
+        if args.phase != 'dry-run':
+            write(PARAM/'initialize', '1')
+            write(UFS, '5')
+        write(HOTPLUG, '1')
+        write('/sys/power/mem_sleep', 'deep')
+        write(PARAM/'prepare_only', '1' if args.phase == 'prepare' else '0')
+        write(PARAM/'wdt_resume_s','20')
+        write(PARAM/'wdt_apm_guard_s','30')
+        if args.phase == 'ap': write(PARAM/'gicc_off','1')
+        write(PARAM/'dry_run', '1' if args.phase == 'dry-run' else '0')
+        if udc:
+            write(udc, '\n')
+            time.sleep(2)  # let cable/controller changes settle while the AP is awake
+        if args.wait_usb_unplug and CHARGER_ONLINE.read_text().strip() != '0':
+            raise RuntimeError('Charger reconnected before suspend')
+        write(RTC/'wakealarm', '+'+str(args.seconds))
+        alarm_set = True
+        os.sync()
+        record['before'] = snapshot();record['stage'] = 'entering-kernel';save()
+        try:
+            write('/sys/power/state','mem')
+            record['suspend_errno'] = 0
+        except OSError as exc:
+            record['suspend_errno'] = exc.errno
+        record['after'] = snapshot();record['stage'] = 'returned';save()
+        before,after = record['before'],record['after']
+        assert before['boot_id'] == after['boot_id'] and before['online_cpus'] == after['online_cpus']
+        if not stop_sensorhub:
+            assert after['hub_ready'] == '1', 'Sensor hub did not return ready'
+        if args.phase == 'ap':
+            stopped = (after['boottime']-before['boottime'])-(after['monotonic']-before['monotonic'])
+            record['stopped_monotonic_seconds'] = stopped
+            record['wake'] = decode_ap_wake(after['backend'])
+            assert record['suspend_errno'] == 0
+            assert int(after['backend']['entries']) > int(before['backend']['entries'])
+            assert int(after['backend']['last_restore_error']) == 0
+            assert after['rtc_fires'] > before['rtc_fires'] and stopped >= args.seconds-3, 'AP resumed before the RTC deadline'
+            old_ap = int(dict(v.split('=',1) for v in before['firmware'].split())['sleep_ap'].split(',')[1])
+            new_ap = int(dict(v.split('=',1) for v in after['firmware'].split())['sleep_ap'].split(',')[1])
+            assert new_ap > old_ap, 'ACPM did not confirm AP hardware sleep'
+            assert int(after['backend']['wake_stat']) & 2, 'RTC was not the wake reason'
+        else:
+            assert record['suspend_errno'] == errno.EAGAIN, 'Expected diagnostic platform return was not reached'
+        record['stage'] = 'validated'
+    except Exception as exc:
+        error = exc;record['error'] = repr(exc)
+    finally:
+        actions = [lambda: write(PARAM/'dry_run','1'), lambda: write(PARAM/'prepare_only','1'),
+                   lambda: write(PARAM/'gicc_off', old_gicc),
+                   lambda: write('/sys/power/mem_sleep', old_mem), lambda: write(HOTPLUG,old_hotplug),
+                   lambda: write(UFS,old_ufs)]
+        if alarm_set: actions.append(lambda: write(RTC/'wakealarm','0'))
+        actions.extend(lambda n=name, v=value: write(PARAM/n, v) for name, value in old_wdt.items())
+        if udc: actions.append(lambda: write(udc,controller))
+        if bound: actions.append(lambda: write(WIFI/'bind',WIFI_ID))
+        if sd_active: actions.append(lambda: command('systemctl','start','crown-sd.service'))
+        if sd_mount: actions.append(lambda: command('systemctl','start','media-sdcard.mount'))
+        if active_audio: actions.append(lambda: command(*user_command('start',*active_audio)))
+        if stop_sensorhub and sensorhub_active: actions.append(lambda: command('systemctl','start',SENSORHUB_SERVICE))
+        if Path('/etc/ztos/crown-voice-enabled').exists():
+            actions.append(lambda: command('/usr/local/sbin/crown-voice-firmware'))
+        actions.append(lambda: screen(True))
+        for action in actions:
+            try: action()
+            except Exception as exc: record['cleanup_errors'].append(repr(exc))
+        save()
+    print(json.dumps(record), flush=True)
+    if error: raise error
+    if record['cleanup_errors']: raise RuntimeError('Peripheral restoration needs attention')
+
+
+if __name__ == '__main__':
+    main()

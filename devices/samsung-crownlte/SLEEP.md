@@ -1,6 +1,6 @@
 # Note9 screen-off and system suspend
 
-Status: **6 December 2026**, installed SM-N960F prototype.
+Status: **7 December 2026**, SM-N960F prototype.
 
 ## Accepted screen-off behavior
 
@@ -21,9 +21,9 @@ previous black-frame regression.
 
 The running `7.1.0-ztos-crownlte-rescue-g8cd9520d35a6-dirty` exposes
 `freeze mem disk`, but `mem_sleep` contains only `[s2idle]` and the CPU-idle
-driver is `none`. There is no selected `deep` state. Automatic sleep and
-systemd suspend remain masked. No kernel suspend was attempted in this
-session, and idle power consumption has not been measured off the charger.
+driver is `none` on a normal boot. Automatic sleep and systemd suspend
+remain masked. The optional backend can expose `deep` for one explicit
+trial. Idle power consumption has not been measured off the charger.
 
 The power-key wake source is enabled. Initially the RTC class was absent;
 the exact-kernel [Crown RTC module](modules/rtc/README.md) now provides it.
@@ -31,6 +31,21 @@ Two four-second alarms arrived while the system stayed awake. That confirms
 calendar access, alarm programming and IRQ delivery, not resume from sleep.
 The optional service only loads the verified RTC; it does not arm alarms,
 change clocks or enable automatic suspend.
+
+## Experimental AP trial
+
+`scripts/prepare-crownlte-sleep.py` prepares the Crown-only trial modules
+from pinned shared source. The Crown SICD wake masks eliminated a false
+GRP4 assertion during preparation. In the 12-second AP test, ACPM and the
+driver counted one AP entry, but the phone resumed after about 0.32 s.
+The RTC alarm counter did not advance. The boot ID stayed the same and
+the peripherals were restored. MIF sleep and timed deep sleep remain
+unvalidated.
+
+The PMU recorded an external interrupt, with GPA1-6 pending at resume.
+Linux maps that GPIO to the MAX77705 charger interrupt. The trial tool can
+wait for the USB cable and charger to disconnect and records pending wake
+lines without masking the charger, Power key or sensor hub.
 
 ## Remaining work
 
