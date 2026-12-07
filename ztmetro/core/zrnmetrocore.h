@@ -57,6 +57,8 @@ struct zmc_hit {
 	bool button;	/* a zmc_button: pressing it fills it, it does not tilt */
 };
 
+enum zmc_clipboard_action { ZMC_CLIP_COPY, ZMC_CLIP_CUT, ZMC_CLIP_PASTE };
+
 struct zmc_app {
 	const char *app_id, *title;
 	const char *caps;	/* the small line over every page's title */
@@ -77,6 +79,8 @@ struct zmc_app {
 	/* something was typed on the keyboard: one character (UTF-8), "\b" for
 	 * backspace or "\n" for enter; the page is redrawn afterwards */
 	void (*text)(const char *typed);
+	/* Opt in to the Wayland text clipboard and handle Ctrl+C/X/V. */
+	bool (*clipboard)(enum zmc_clipboard_action action);
 	/* drawn on the GPU over `page` every frame it is in front and at rest,
 	 * after the page itself: moving things that must not redraw the page
 	 * (zmc_gpu_quad, zmc_gpu_rect; zmc_present asks for the next frame) */
@@ -228,6 +232,9 @@ void zmc_busy(bool busy);		/* the dots across the top, while something loads */
 void zmc_on_frame(void (*step)(void));
 /* call `ready` from the main loop when fd is readable; NULL removes it */
 void zmc_watch_fd(int fd, void (*ready)(int fd, void *data), void *data);
+bool zmc_clipboard_copy(const char *text);
+bool zmc_clipboard_paste(void (*received)(const char *text, size_t length));
+void zmc_clipboard_cancel_paste(void);
 /* call `tick` every `ms` from the main loop; 0 stops it. One timer per app. */
 void zmc_every(int ms, void (*tick)(void));
 /* the window is wider than it is tall (the phone turned); changes only between

@@ -11,6 +11,9 @@
  *   new	a number (or a name from People, offered as it is typed),
  *		the message, send.
  *
+ * The clipboard button and a hold on a draft field share the Wayland text
+ * clipboard. Copy/Cut use the whole field; Paste appends at the end.
+ *
  * Sending goes to the modem daemon ("sms NUMBER TEXT" on its control pipe),
  * which does it and writes what came of it into its log; messages coming in
  * are in the same log (comm.h has both formats). What was sent is kept in
@@ -29,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <cairo.h>
+#include <glib.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
 
@@ -80,6 +84,7 @@ static int focus = -1;		/* 0 the message, 1 the number */
 static int menu_for = -1;
 static char note[80];
 static bool selecting, selected[100], more;
+static bool clipboard_menu;
 static bool dry_run;
 static const char *test_log;
 static unsigned footer_revision;
@@ -506,6 +511,14 @@ static void draw_compose(cairo_t *cr, double y, int page) {
 	/* Text leaves a current point. Never stroke it with the button paths. */
 	cairo_new_path(cr);
 	double row = y + box_h + 18;
+	if (clipboard_menu) {
+		static const char *const labels[] = { "copy", "cut", "paste", "cancel" };
+		zmc_fg(cr);
+		double step = zmc.width / 4;
+		for (int i = 0; i < 4; i++)
+			zmc_text_centred(cr, labels[i], FONT_SEMIBOLD, 16, (i + 0.5) * step, row + 13);
+		return;
+	}
 	double dim = draft[0] ? 1 : 0.45;
 	/* the buttons in the page's ink (white on a light strip was nothing) */
 	if (draft[0] && !dots) zmc_fg(cr);
@@ -525,7 +538,8 @@ static void draw_compose(cairo_t *cr, double y, int page) {
 		zmc_text(cr, page == P_THREAD ? "delete conversation" : "discard draft", FONT_REGULAR,
 			18, MARGIN, y + strip + 8, zmc.width - 2 * MARGIN);
 	}
-	double say_x = 164, say_w = zmc.width - 54 - say_x;
+	zmc_text_centred(cr, "clipboard", FONT_REGULAR, 13, zmc.width - 92, row + 16);
+	double say_x = 164, say_w = zmc.width - 134 - say_x;
 	if (note[0]) {
 		zmc_accent(cr);
 		zmc_text(cr, note, FONT_REGULAR, 12, say_x, row + 4, say_w);
@@ -878,6 +892,8 @@ static void open_thread(const char *number) {
 
 static void activate(int action, int arg) {
 	char command[160];
+	zmc_clipboard_cancel_paste();
+	clipboard_menu = false;
 	footer_revision++;
 	switch (action) {
 	case ACT_OPEN:
@@ -981,13 +997,70 @@ static void activate(int action, int arg) {
 	}
 }
 
+static void clipboard_open(int field) {
+	zmc_clipboard_cancel_paste();
+	focus = field;
+	note[0] = 0;
+	more = false;
+	clipboard_menu = true;
+	footer_revision++;
+}
+
+static void clipboard_received(const char *text, size_t length) {
+	if (focus < 0 || zmc.page == P_THREADS) return;
+	char *field = focus == 1 ? to : draft;
+	size_t used = strlen(field), limit = focus == 1 ? sizeof(to) - 1 : MAX_TEXT;
+	size_t before = used;
+	for (size_t i = 0; i < length && used < limit;) {
+		gunichar cp = g_utf8_get_char_validated(text + i, length - i);
+		if (cp == (gunichar)-1 || cp == (gunichar)-2 || !cp) break;
+		size_t bytes = g_utf8_next_char(text + i) - (text + i);
+		if (bytes == 1 && (cp == '\n' || cp == '\r' || cp == '\t')) {
+			field[used++] = focus == 1 || cp == '\t' ? ' ' : '\n';
+			if (cp == '\r' && i + 1 < length && text[i + 1] == '\n') i++;
+		} else if (!g_unichar_iscntrl(cp)) {
+			if (used + bytes > limit) break;
+			memcpy(field + used, text + i, bytes);
+			used += bytes;
+		}
+		i += bytes;
+	}
+	field[used] = 0;
+	snprintf(note, sizeof(note), "%s", used == before ? "Nothing to paste." : "");
+	box_measure();
+	footer_revision++;
+	if (zmc.page == P_THREAD) zmc_scroll_end();
+}
+
+static bool clipboard_action(enum zmc_clipboard_action action) {
+	if (focus < 0 || zmc.page == P_THREADS) return false;
+	zmc_clipboard_cancel_paste();
+	clipboard_menu = false;
+	footer_revision++;
+	note[0] = 0;
+	char *field = focus == 1 ? to : draft;
+	if (action == ZMC_CLIP_PASTE) {
+		if (!zmc_clipboard_paste(clipboard_received))
+			snprintf(note, sizeof(note), "No text in clipboard.");
+	} else if (zmc_clipboard_copy(field)) {
+		if (action == ZMC_CLIP_CUT) field[0] = 0;
+		snprintf(note, sizeof(note), "%s", action == ZMC_CLIP_CUT ? "Cut." : "Copied.");
+	} else {
+		snprintf(note, sizeof(note), "Nothing to copy.");
+	}
+	box_measure();
+	return true;
+}
+
 static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	static double down_x, down_y, last_x, last_y;
 	static int finger;
+	static uint32_t down_time;
 	double top = zmc.height - footer_height(zmc.page);
 	if (phase == 0) {
 		if (y < top) return false;
 		down_x = last_x = x; down_y = last_y = y; finger = id;
+		down_time = time;
 		return true;
 	}
 	if (id != finger) return true;
@@ -996,9 +1069,19 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	if (phase == 2 && fabs(x - down_x) < 20 && fabs(y - down_y) < 20) {
 		if (zmc.page == P_THREADS) activate(x < zmc.width / 2 ?
 			(selecting ? ACT_DELETE : ACT_NEW) : ACT_SELECT, 0);
+		else if (clipboard_menu && y >= top + box_h + 14) {
+			int choice = (int)(4 * x / zmc.width);
+			if (choice >= 0 && choice < 3)
+				clipboard_action((enum zmc_clipboard_action)choice);
+			else { clipboard_menu = false; footer_revision++; }
+		}
 		else if (y >= top + box_h + 94) activate(ACT_DISCARD, 0);
-		else if (y < top + box_h + 14) activate(ACT_BOX, 0);
+		else if (y < top + box_h + 14) {
+			if (time - down_time >= 450) clipboard_open(0);
+			else activate(ACT_BOX, 0);
+		}
 		else if (x >= zmc.width - 54) activate(ACT_MORE, 0);
+		else if (x >= zmc.width - 134) clipboard_open(focus == 1 ? 1 : 0);
 		else if (x < 82) activate(ACT_SEND, 0);
 		else if (x < 156 && zmc.page == P_THREAD) activate(ACT_CALL, 0);
 		zmc_redraw();
@@ -1007,6 +1090,10 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 }
 
 static bool hold(int action, int arg) {
+	if (zmc.page == P_NEW && action == ACT_BOX && arg == 1) {
+		clipboard_open(1);
+		return true;
+	}
 	if (zmc.page == P_THREADS && action == ACT_OPEN && menu_for < 0) {
 		menu_for = arg;
 		return true;
@@ -1018,6 +1105,8 @@ static void typed(const char *text) {
 	if (focus < 0 || zmc.page == P_THREADS) {
 		return;
 	}
+	zmc_clipboard_cancel_paste();
+	clipboard_menu = false;
 	footer_revision++;
 	char *f = focus == 1 ? to : draft;
 	size_t len = strlen(f), max = focus == 1 ? sizeof(to) - 1 : MAX_TEXT;
@@ -1043,6 +1132,8 @@ static void typed(const char *text) {
 }
 
 static bool back(void) {
+	zmc_clipboard_cancel_paste();
+	if (clipboard_menu) { clipboard_menu = false; footer_revision++; zmc_redraw(); return true; }
 	if (more) { more = false; footer_revision++; zmc_redraw(); return true; }
 	if (menu_for >= 0) {
 		menu_for = -1;
@@ -1149,6 +1240,7 @@ static const struct zmc_app messaging = {
 	.app_id = "ztmessages", .title = "Messaging", .caps = "MESSAGING",
 	.overlay = overlay, .touch = touch,
 	.render = render, .activate = activate, .back = back, .text = typed, .hold = hold,
+	.clipboard = clipboard_action,
 	.resized = resized,
 };
 

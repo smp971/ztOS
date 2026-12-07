@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <ctype.h>
 #include <math.h>
@@ -3007,10 +3008,146 @@ static double page_y(double y) {
 	return y < HEADER_H ? y : y + zmc.scroll;
 }
 
+/* Use this client's Wayland selection, with the serial of its own input. */
+static struct wl_data_device_manager *clipboard_manager;
+static struct wl_data_device *clipboard_device;
+static struct wl_data_offer *clipboard_offer;
+static uint32_t clipboard_serial;
+static const char *const clipboard_mimes[] = {
+	"text/plain;charset=utf-8", "text/plain;charset=UTF-8", "UTF8_STRING", "text/plain",
+};
+static struct {
+	int fd;
+	size_t length;
+	char text[8192];
+	void (*received)(const char *, size_t);
+} clipboard_read = { .fd = -1 };
+
+static void clipboard_offer_type(void *data, struct wl_data_offer *offer, const char *mime) {
+	uintptr_t chosen = (uintptr_t)wl_data_offer_get_user_data(offer);
+	for (size_t i = 0; i < sizeof(clipboard_mimes) / sizeof(*clipboard_mimes); i++) {
+		if (!strcmp(mime, clipboard_mimes[i]) && (!chosen || i + 1 < chosen)) {
+			wl_data_offer_set_user_data(offer, (void *)(uintptr_t)(i + 1));
+			return;
+		}
+	}
+}
+
+static const struct wl_data_offer_listener clipboard_offer_listener = { .offer = clipboard_offer_type };
+
+static void clipboard_new_offer(void *data, struct wl_data_device *device, struct wl_data_offer *offer) {
+	wl_data_offer_add_listener(offer, &clipboard_offer_listener, NULL);
+}
+
+static void clipboard_drag_enter(void *data, struct wl_data_device *device, uint32_t serial,
+		struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *offer) {
+	if (offer) wl_data_offer_destroy(offer);
+}
+
+static void clipboard_drag_leave(void *data, struct wl_data_device *device) {}
+static void clipboard_drag_motion(void *data, struct wl_data_device *device,
+		uint32_t time, wl_fixed_t x, wl_fixed_t y) {}
+static void clipboard_drag_drop(void *data, struct wl_data_device *device) {}
+
+static void clipboard_select(void *data, struct wl_data_device *device, struct wl_data_offer *offer) {
+	if (clipboard_offer) wl_data_offer_destroy(clipboard_offer);
+	clipboard_offer = offer;
+}
+
+static const struct wl_data_device_listener clipboard_device_listener = {
+	.data_offer = clipboard_new_offer, .enter = clipboard_drag_enter, .leave = clipboard_drag_leave,
+	.motion = clipboard_drag_motion, .drop = clipboard_drag_drop, .selection = clipboard_select,
+};
+
+static void clipboard_source_target(void *data, struct wl_data_source *source, const char *mime) {}
+
+static void clipboard_source_send(void *data, struct wl_data_source *source, const char *mime, int32_t fd) {
+	int flags = fcntl(fd, F_GETFL);
+	if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1) {
+		/* The text is at most PIPE_BUF bytes, so a pipe accepts it whole. */
+		ssize_t ret;
+		do { ret = write(fd, data, strlen(data)); } while (ret < 0 && errno == EINTR);
+	}
+	close(fd);
+}
+
+static void clipboard_source_cancel(void *data, struct wl_data_source *source) {
+	wl_data_source_destroy(source);
+	free(data);
+}
+
+static const struct wl_data_source_listener clipboard_source_listener = {
+	.target = clipboard_source_target, .send = clipboard_source_send, .cancelled = clipboard_source_cancel,
+};
+
+bool zmc_clipboard_copy(const char *text) {
+	if (!clipboard_device || !clipboard_serial || !text || !text[0] || strlen(text) > PIPE_BUF) return false;
+	char *copy = strdup(text);
+	if (!copy) return false;
+	struct wl_data_source *source = wl_data_device_manager_create_data_source(clipboard_manager);
+	if (!source) {
+		free(copy);
+		return false;
+	}
+	wl_data_source_add_listener(source, &clipboard_source_listener, copy);
+	for (size_t i = 0; i < sizeof(clipboard_mimes) / sizeof(*clipboard_mimes); i++)
+		wl_data_source_offer(source, clipboard_mimes[i]);
+	wl_data_device_set_selection(clipboard_device, source, clipboard_serial);
+	return true;
+}
+
+void zmc_clipboard_cancel_paste(void) {
+	if (clipboard_read.fd >= 0) {
+		zmc_watch_fd(clipboard_read.fd, NULL, NULL);
+		close(clipboard_read.fd);
+		clipboard_read.fd = -1;
+	}
+	clipboard_read.received = NULL;
+}
+
+static void clipboard_pipe_ready(int fd, void *data) {
+	while (clipboard_read.length < sizeof(clipboard_read.text)) {
+		ssize_t n = read(fd, clipboard_read.text + clipboard_read.length,
+				sizeof(clipboard_read.text) - clipboard_read.length);
+		if (n > 0) clipboard_read.length += n;
+		else if (!n) break;
+		else if (errno == EAGAIN) return;
+		else if (errno != EINTR) {
+			zmc_clipboard_cancel_paste();
+			return;
+		}
+	}
+	void (*received)(const char *, size_t) = clipboard_read.received;
+	zmc_clipboard_cancel_paste();
+	if (received) received(clipboard_read.text, clipboard_read.length);
+	zmc_redraw();
+}
+
+bool zmc_clipboard_paste(void (*received)(const char *, size_t)) {
+	uintptr_t chosen = clipboard_offer ? (uintptr_t)wl_data_offer_get_user_data(clipboard_offer) : 0;
+	if (!chosen) return false;
+	zmc_clipboard_cancel_paste();
+	int pipefd[2];
+	if (pipe2(pipefd, O_CLOEXEC) < 0) return false;
+	if (fcntl(pipefd[0], F_SETFL, O_NONBLOCK) < 0) {
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return false;
+	}
+	clipboard_read.fd = pipefd[0];
+	clipboard_read.length = 0;
+	clipboard_read.received = received;
+	zmc_watch_fd(pipefd[0], clipboard_pipe_ready, NULL);
+	wl_data_offer_receive(clipboard_offer, clipboard_mimes[chosen - 1], pipefd[1]);
+	close(pipefd[1]);
+	return true;
+}
+
 static int32_t app_touch_id = -1;	/* a finger the app took (zmc_app.touch) */
 
 static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
 		struct wl_surface *surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+	clipboard_serial = serial;
 	if (board_touch_down(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
 		return;
 	}
@@ -3090,6 +3227,7 @@ static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint
 
 static void touch_up(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
 		int32_t id) {
+	clipboard_serial = serial;
 	if (board_touch_up(id)) {
 		return;
 	}
@@ -3304,6 +3442,18 @@ static const char *key_text(uint32_t key, bool shift) {
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
 		uint32_t time, uint32_t key, uint32_t state) {
 	if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+	clipboard_serial = serial;
+	if (zmc.app->clipboard && key_state &&
+	    xkb_state_mod_name_is_active(key_state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) {
+		switch (key) {
+		case KEY_C: zmc.app->clipboard(ZMC_CLIP_COPY); break;
+		case KEY_X: zmc.app->clipboard(ZMC_CLIP_CUT); break;
+		case KEY_V: zmc.app->clipboard(ZMC_CLIP_PASTE); break;
+		default: return;
+		}
+		zmc_redraw();
+		return;
+	}
 	if (key == KEY_ESC || key == KEY_BACK) {
 		zmc_back();
 		return;
@@ -3541,6 +3691,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
 	} else if (strcmp(interface, wl_seat_interface.name) == 0) {
 		zmc.seat = wl_registry_bind(registry, name, &wl_seat_interface, 5);
 		wl_seat_add_listener(zmc.seat, &seat_listener, NULL);
+	} else if (zmc.app->clipboard && strcmp(interface, wl_data_device_manager_interface.name) == 0) {
+		clipboard_manager = wl_registry_bind(registry, name, &wl_data_device_manager_interface, 1);
 	}
 }
 
@@ -5063,6 +5215,11 @@ int zmc_run(const struct zmc_app *app, int first_page) {
 		fprintf(stderr, "%s: compositor missing required interfaces\n", app->app_id);
 		return 1;
 	}
+	if (clipboard_manager && zmc.seat) {
+		signal(SIGPIPE, SIG_IGN);
+		clipboard_device = wl_data_device_manager_get_data_device(clipboard_manager, zmc.seat);
+		wl_data_device_add_listener(clipboard_device, &clipboard_device_listener, NULL);
+	}
 	zmc.surface = wl_compositor_create_surface(zmc.compositor);
 	zmc.xdg_surface = xdg_wm_base_get_xdg_surface(zmc.wm_base, zmc.surface);
 	xdg_surface_add_listener(zmc.xdg_surface, &xdg_surface_listener, NULL);
@@ -5219,6 +5376,7 @@ int zmc_run(const struct zmc_app *app, int first_page) {
 	xkb_keymap_unref(key_map);
 	xkb_context_unref(key_context);
 	key_state = NULL; key_map = NULL; key_context = NULL;
+	zmc_clipboard_cancel_paste();
 	wl_display_disconnect(zmc.display);
 	return 0;
 }
