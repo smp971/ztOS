@@ -19,6 +19,8 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <glob.h>
+#include <mntent.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -31,7 +33,7 @@
 
 enum page { PAGE_SERVICES, PAGE_DEVICES, PAGE_DETAIL };
 enum action { ACT_OPEN = 1, ACT_ITEM, ACT_RESTART, ACT_STARTSTOP, ACT_BOOT, ACT_LOAD, ACT_RADIO };
-enum state { ST_CRASHED, ST_MISSING, ST_RUNNING, ST_UNKNOWN };
+enum state { ST_CRASHED, ST_MISSING, ST_STOPPED, ST_RUNNING, ST_UNKNOWN };
 enum kind { K_SYSTEM, K_USER, K_MODULE, K_SESSION };
 
 #define COMPONENTS	"/etc/ztoscoru/components"
@@ -204,7 +206,8 @@ static void query_stop(void) {
 }
 
 /* One unit's properties, as `systemctl show` prints them. */
-struct props { char id[64], load[24], active[24], sub[24], result[32], type[24], restarts[12], status[12], desc[96], boot[24]; };
+struct props { char id[64], load[24], active[24], sub[24], result[32], type[24],
+	restarts[12], status[12], started[32], desc[96], boot[24]; };
 
 static void prop(struct props *p, const char *line) {
 	static const struct { const char *key; size_t off, size; } keys[] = {
@@ -212,6 +215,7 @@ static void prop(struct props *p, const char *line) {
 		K("Id", id), K("LoadState", load), K("ActiveState", active), K("SubState", sub),
 		K("Result", result), K("Type", type), K("NRestarts", restarts),
 		K("ExecMainStatus", status), K("Description", desc), K("UnitFileState", boot),
+		K("ExecMainStartTimestampMonotonic", started),
 #undef K
 	};
 	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
@@ -249,27 +253,30 @@ static void judge(struct item *it, const struct props *p) {
 		snprintf(it->detail, sizeof(it->detail), "starting%s", again);
 	} else if (strcmp(p->type, "oneshot") == 0 && strcmp(p->result, "success") == 0 &&
 		   strcmp(p->active, "inactive") == 0 && strcmp(p->sub, "dead") == 0 && status == 0 &&
-		   restarts == 0) {
+		   restarts == 0 && strtoull(p->started, NULL, 10) > 0) {
 		/* a one-off job that ran and finished: nothing is wrong */
 		it->state = ST_RUNNING;
 		snprintf(it->detail, sizeof(it->detail), "finished");
 	} else {
-		it->state = ST_MISSING;
-		snprintf(it->detail, sizeof(it->detail), "not running (%s)", p->sub);
+		it->state = ST_STOPPED;
+		snprintf(it->detail, sizeof(it->detail), "%s",
+			strstr(it->id, ".mount") ? "not mounted" : "not running");
 	}
 }
 
-static bool wifi_on, radio_next;
+static bool wifi_on, wifi_known, radio_next;
 
 static void query_parse(void) {
 	enum kind kind = K_SYSTEM;
 	struct props p = { 0 };
 	bool failed_list = false;
-	char *save = NULL;
+	char *rest = query.buf;
+	for (int i = 0; i < n_items; i++)
+		if (items[i].extra) items[i].state = ST_UNKNOWN;
 	radio_next = false;
-	for (char *line = strtok_r(query.buf, "\n", &save); ; line = strtok_r(NULL, "\n", &save)) {
-		/* a unit's block ends at a blank line, which strtok skips: a new Id= starts the next */
-		if (!line || strncmp(line, "Id=", 3) == 0 || line[0] == '@') {
+	for (char *line = strsep(&rest, "\n"); ; line = strsep(&rest, "\n")) {
+		/* systemctl separates units with blank lines. Property order is not part of the interface. */
+		if (!line || !*line || line[0] == '@') {
 			if (p.id[0]) {
 				struct item *it = add(kind, p.id, p.desc);
 				if (it) {
@@ -281,6 +288,7 @@ static void query_parse(void) {
 		if (!line) {
 			break;
 		}
+		if (!*line) continue;
 		if (strcmp(line, "@system") == 0) {
 			kind = K_SYSTEM;
 			failed_list = false;
@@ -292,9 +300,11 @@ static void query_parse(void) {
 			failed_list = true;
 		} else if (strcmp(line, "@radio") == 0) {
 			radio_next = true;
+			wifi_known = false;
 			failed_list = false;
 		} else if (radio_next) {
 			wifi_on = strcmp(line, "enabled") == 0;
+			wifi_known = wifi_on || strcmp(line, "disabled") == 0;
 			radio_next = false;
 		} else if (failed_list) {
 			/* "unit load active sub description": units we do not list */
@@ -356,7 +366,7 @@ static void refresh(void) {
 		}
 	}
 	snprintf(cmd, sizeof(cmd),
-		"P=Id,LoadState,ActiveState,SubState,Result,Type,NRestarts,ExecMainStatus,Description,UnitFileState; "
+		"P=Id,LoadState,ActiveState,SubState,Result,Type,NRestarts,ExecMainStatus,ExecMainStartTimestampMonotonic,Description,UnitFileState; "
 		"echo @system; systemctl show -p $P%s; "
 		"echo @user; systemctl --user show -p $P%s; "
 		"echo @failed-system; systemctl list-units --state=failed --plain --no-legend; "
@@ -631,12 +641,56 @@ static bool exists(const char *path) {
 	return access(path, F_OK) == 0;
 }
 
+static bool matching_device(const char *pattern, const char *expected) {
+	glob_t paths = { 0 };
+	bool matched = false;
+	if (glob(pattern, GLOB_NOSORT, NULL, &paths) == 0) {
+		for (size_t i = 0; i < paths.gl_pathc && !matched; i++) {
+			char value[128] = "";
+			if (expected) zmc_read_file(paths.gl_pathv[i], value, sizeof(value));
+			matched = !expected || strcmp(value, expected) == 0;
+		}
+	}
+	globfree(&paths);
+	return matched;
+}
+
+static const char *crown_brightness(void) {
+	if (matching_device("/sys/class/backlight/*/brightness", NULL)) return "hardware brightness control";
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	if (!runtime) return NULL;
+	char path[256];
+	int n = snprintf(path, sizeof(path), "%s/ztmetro.brightness", runtime);
+	if (n < 0 || n >= (int)sizeof(path) || !exists(path)) return NULL;
+	return "software dimming works; native control pending";
+}
+
+static const char *crown_sd_status(void) {
+	if (!exists("/sys/module/crown_sd")) return NULL;
+	FILE *mounts = setmntent("/proc/self/mounts", "r");
+	bool mounted = false;
+	struct mntent *mount;
+	while (mounts && (mount = getmntent(mounts))) {
+		if (strcmp(mount->mnt_dir, "/media/sdcard") == 0) {
+			mounted = true;
+			break;
+		}
+	}
+	if (mounts) endmntent(mounts);
+	if (mounted) return "mounted at /media/sdcard";
+	if (matching_device("/sys/block/mmcblk*", NULL)) return "card detected; not mounted";
+	return "reader ready; no card detected";
+}
+
 /* unit: the service or module behind it, whose page a tap opens.
  * radio: 1 Wi-Fi, 2 Bluetooth, switched on and off from the row. */
 static const struct device {
 	const char *what, *paths[4], *missing, *unit;
 	int radio;
 	const char *ready_path, *ready_value, *present;
+	const char *pattern, *match;
+	const char *(*status)(void);
+	bool optional;
 } devices[] = {
 	{ "Display", { "/sys/class/drm/card0-DSI-1", "/sys/class/drm/card1-DSI-1", "/sys/class/graphics/fb0" }, "no panel driver" },
 	{ "Display brightness", { "/sys/class/backlight/s9p-panel/brightness" }, "no backlight device: dimmed in software" },
@@ -658,26 +712,43 @@ static const struct device {
 };
 
 static const struct device crown_devices[] = {
-	{ "Display (HA8)", { "/sys/class/graphics/fb0" }, "no framebuffer", .present = "boot framebuffer; native panel driver pending" },
-	{ "Display brightness", { NULL }, "software dimming; native HA8 brightness unavailable" },
-	{ "Graphics (Mali-G72)", { "/sys/class/drm/renderD128/device/driver" }, "no GPU render device", .present = "Panfrost render device available" },
-	{ "Touch screen", { "/sys/bus/i2c/drivers/s6sy761/0-0048" }, "touch controller not bound" },
+	{ "Display (HA8)", { "/sys/class/graphics/fb0" }, "no display output",
+	  .pattern = "/sys/class/drm/card*-*/status", .match = "connected", .present = "display output connected" },
+	{ "Display brightness", { NULL }, "brightness control unavailable", .status = crown_brightness },
+	{ "Graphics (Mali-G72)", { NULL }, "no GPU render device",
+	  .pattern = "/sys/class/drm/renderD*/device/driver", .present = "GPU render device available" },
+	{ "Touch screen", { NULL }, "no touchscreen input device",
+	  .pattern = "/sys/class/input/event*/device/name", .match = "s6sy761" },
 	{ "Wi-Fi", { "/sys/class/net/wlp1s0" }, "no Wi-Fi interface", "NetworkManager.service", 1 },
 	{ "Bluetooth", { "/sys/class/bluetooth/hci0" }, "no controller", "crown-bluetooth.service", 2 },
 	{ "Mobile network", { "/dev/umts_ipc0" }, "modem not online", "crown-network.service", .ready_path = "/sys/devices/platform/10000.mif_pdata/modem_state", .ready_value = "ONLINE" },
 	{ "Battery", { "/sys/class/power_supply/max170xx_battery" }, "no fuel gauge" },
 	{ "Charger", { "/sys/class/power_supply/max77705-charger" }, "no charger driver", "crown-charge.service" },
-	{ "Media sound and microphone", { "/dev/snd/pcmC0D0p" }, "no Crown sound device", "crown-audio.service", .present = "Crown media driver; call audio unvalidated" },
+	{ "Media sound", { NULL }, "no audio playback device", "crown-audio.service",
+	  .pattern = "/dev/snd/pcmC*D*p", .present = "ALSA playback available" },
+	{ "Microphone", { NULL }, "no audio capture device", "crown-audio.service",
+	  .pattern = "/dev/snd/pcmC*D*c", .present = "ALSA capture available" },
+	{ "Call audio", { "/run/crown-voice-ready" }, "voice firmware not ready", "crown-voice-firmware.service",
+	  .ready_path = "/sys/devices/platform/10000.mif_pdata/modem_state", .ready_value = "ONLINE",
+	  .present = "modem and voice firmware ready" },
 	{ "Sensors", { "/run/ztoscsf-sensors/light" }, "hub not ready; recovery restart may help", "crown-sensord.service", .ready_path = "/sys/class/sec/sensorhub/ready", .ready_value = "1" },
-	{ "Vibration", { "/sys/class/input/event2/device/name" }, "no haptic input device", "crown-haptic.service", .ready_path = "/sys/class/input/event2/device/name", .ready_value = "zrn-haptic" },
+	{ "Vibration", { NULL }, "no haptic input device", "crown-haptic.service",
+	  .pattern = "/sys/class/input/event*/device/name", .match = "zrn-haptic" },
 	{ "Notification light", { "/sys/class/leds/red:status" }, "no Crown RGB driver", "crown-led.service" },
-	{ "Flashlight", { "/sys/class/leds/white:torch" }, "not validated yet" },
-	{ "Camera", { "/dev/video0" }, "not implemented yet" },
-	{ "S Pen", { NULL }, "input driver not implemented yet" },
-	{ "Fingerprint", { NULL }, "not implemented; secure-world integration required" },
+	{ "Flashlight", { "/sys/class/leds/white:torch" }, "torch driver not loaded", "crown-torch.service" },
+	{ "NFC", { "/sys/module/crown_nfc" }, "NFC transport not loaded", "crown-nfc.service", .present = "tag reader driver available" },
+	{ "S Pen", { NULL }, "digitizer not registered", "crown-spen.service",
+	  .pattern = "/sys/class/input/event*/device/name", .match = "Crown S Pen W9018" },
+	{ "microSD", { NULL }, "card reader not loaded", "media-sdcard.mount", .status = crown_sd_status },
+	{ "Real-time clock", { NULL }, "RTC driver not loaded", "crown-rtc.service",
+	  .pattern = "/sys/class/rtc/rtc*/name", .match = "platform crown-exynos9810-rtc", .present = "RTC ready; awake alarms available" },
+	{ "Camera", { NULL }, "rear capture prototype not loaded",
+	  .pattern = "/sys/class/video4linux/video*/name", .match = "ztOS crownlte rear RAW camera",
+	  .present = "RAW device detected; capture unverified", .optional = true },
+	{ "Fingerprint", { NULL }, "unavailable; secure-world integration required", .optional = true },
 	{ "SCORE model accelerator", { "/dev/score" }, "boot self-test not passed", "crown-score.service", .ready_path = "/run/crown-score-verified", .ready_value = "integer and fractional Q16 matrix checks passed at boot clock", .present = "SCORE arithmetic self-test passed" },
-	{ "Android Binder", { "/dev/binderfs/binder", "/dev/binder" }, "kernel Binder support not enabled" },
-	{ "Processor idle states", { "/sys/devices/system/cpu/cpu0/cpuidle" }, "no CPU idle driver; cores wait for interrupts" },
+	{ "Android Binder", { "/dev/binderfs/binder", "/dev/binder" }, "Binder device not ready", "waydroid-container.service" },
+	{ "Processor idle states", { "/sys/devices/system/cpu/cpu0/cpuidle" }, "no CPU idle driver; cores wait for interrupts", .optional = true },
 };
 
 static bool device_present(const struct device *d) {
@@ -691,12 +762,12 @@ static bool device_present(const struct device *d) {
 			return true;
 		}
 	}
-	return false;
+	return d->pattern && matching_device(d->pattern, d->match);
 }
 
 /* ----------------------------------------------------------------- pages */
 
-static const char *const state_name[] = { "crashed", "missing", "running" };
+static const char *const state_name[] = { "crashed", "missing", "stopped", "running" };
 
 /* A row: the name, and under it what it is doing, in red, amber or grey. */
 static double row(cairo_t *cr, double y, const char *title, const char *detail, enum state st,
@@ -732,13 +803,13 @@ static double draw_services(cairo_t *cr) {
 		zmc_text(cr, "asking systemd", FONT_REGULAR, 13.5, ZMC_MARGIN, y, 0);
 		return y + 40;
 	}
-	int count[3] = { 0 };
+	int count[ST_UNKNOWN] = { 0 };
 	for (int i = 0; i < n_items; i++) {
-		if (items[i].state < 3) {
+		if (items[i].state < ST_UNKNOWN) {
 			count[items[i].state]++;
 		}
 	}
-	if (count[ST_CRASHED] == 0 && count[ST_MISSING] == 0) {
+	if (count[ST_CRASHED] == 0 && count[ST_MISSING] == 0 && count[ST_STOPPED] == 0) {
 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 		y += zmc_text(cr, "Everything is running.", FONT_REGULAR, 15, ZMC_MARGIN, y, 0) + 8;
 	}
@@ -765,12 +836,13 @@ static int item_named(const char *id) {
 	return -1;
 }
 
-static bool bluetooth_on(void) {
+static bool bluetooth_state(bool *on) {
 	char path[160], line[64] = "";
 	const char *run = getenv("XDG_RUNTIME_DIR");
 	snprintf(path, sizeof(path), "%s/ztos-bt", run ? run : "/tmp");
 	zmc_read_file(path, line, sizeof(line));	/* first line: on=0|1 */
-	return strcmp(line, "on=1") == 0;
+	*on = strcmp(line, "on=1") == 0;
+	return *on || strcmp(line, "on=0") == 0;
 }
 
 static double draw_devices(cairo_t *cr) {
@@ -779,19 +851,20 @@ static double draw_devices(cairo_t *cr) {
 	size_t count = crown ? sizeof(crown_devices) / sizeof(crown_devices[0]) : sizeof(devices) / sizeof(devices[0]);
 	for (size_t i = 0; i < count; i++) {
 		const struct device *d = &list[i];
-		bool in = device_present(d);
+		const char *status = d->status ? d->status() : NULL;
+		bool in = status || device_present(d);
 		int linked = item_named(d->unit);
-		const char *detail = in ? (d->present ? d->present : "driver available") : d->missing;
-		if (d->radio == 1 && in && !wifi_on) {
-			detail = "switched off";
-		} else if (d->radio == 2 && in && !bluetooth_on()) {
-			detail = "switched off";
+		const char *detail = status ? status : in ? (d->present ? d->present : "driver available") : d->missing;
+		bool on = wifi_on;
+		bool radio_known = d->radio == 1 ? wifi_known : d->radio == 2 && bluetooth_state(&on);
+		if (in && d->radio) {
+			if (!radio_known) detail = "driver available; radio state unknown";
+			else if (!on) detail = "switched off";
 		}
 		double top = y;
-		y = row(cr, y, d->what, detail, in ? ST_RUNNING : ST_MISSING, 0, 0);
+		y = row(cr, y, d->what, detail, d->optional ? ST_STOPPED : in ? ST_RUNNING : ST_MISSING, 0, 0);
 		double hit_w = zmc.width;
-		if (d->radio && in) {
-			bool on = d->radio == 1 ? wifi_on : bluetooth_on();
+		if (d->radio && in && radio_known) {
 			zmc_toggle(cr, zmc.width - ZMC_MARGIN - 56, top + 12, on);
 			zmc_add_hit(zmc.width - 96, top - 2, 96, 52, ACT_RADIO, d->radio);
 			hit_w -= 96;
@@ -825,7 +898,7 @@ static double draw_detail(cairo_t *cr) {
 	static const char *const kinds[] = { "system service", "service of your session",
 		"kernel module", "program of your session" };
 	double y = zmc_header(cr, it->title);
-	y = zmc_field(cr, y, "State", it->state < 3 ? state_name[it->state] : "unknown");
+	y = zmc_field(cr, y, "State", it->state < ST_UNKNOWN ? state_name[it->state] : "unknown");
 	y = zmc_field(cr, y, "What it is doing", it->detail[0] ? it->detail : "-");
 	y = zmc_field(cr, y, "Name", it->id);
 	y = zmc_field(cr, y, "Kind", kinds[it->kind]);
@@ -895,10 +968,13 @@ static void activate(int action, int arg) {
 		item_action(action, arg);
 	} else if (action == ACT_RADIO) {
 		if (arg == 1) {
+			if (!wifi_known) return;
 			job_run(-1, "Wi-Fi", wifi_on ? "nmcli radio wifi off" : "nmcli radio wifi on");
 			wifi_on = !wifi_on;	/* shown at once; the next refresh confirms it */
 		} else {
-			job_run(-1, "Bluetooth", bluetooth_on() ? "bluetoothctl power off" : "bluetoothctl power on");
+			bool on;
+			if (bluetooth_state(&on))
+				job_run(-1, "Bluetooth", on ? "bluetoothctl power off" : "bluetoothctl power on");
 		}
 	}
 }

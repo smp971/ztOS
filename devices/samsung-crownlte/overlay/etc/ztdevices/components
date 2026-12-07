@@ -1,8 +1,10 @@
 # Device-specific catalogue: kind|systemd unit or process|argument|title
 unit|crown-charge.service||Charging
 unit|crown-audio.service||Note9 media audio and microphone
+unit|crown-voice-firmware.service||Note9 call audio firmware
 unit|crown-haptic.service||Note9 vibration
 unit|crown-led.service||Note9 notification light
+unit|crown-torch.service||Note9 flashlight
 unit|crown-score.service||SCORE model accelerator
 unit|crown-bluetooth.service||Note9 Bluetooth controller
 unit|bluetooth.service||Bluetooth (BlueZ)
@@ -15,8 +17,10 @@ unit|crown-sensorhub.service||Note9 sensor hub
 unit|crown-sensord.service||Note9 sensor readings
 unit|crown-nfc.service||NFC tag reader
 unit|crown-spen.service||S Pen digitizer
+unit|crown-rtc.service||Note9 real-time clock
 unit|crown-sd.service||Note9 microSD reader
 unit|media-sdcard.mount||SD card mount
+unit|waydroid-container.service||Waydroid Android container
 unit|ztos-iald.service||OSIAL hardware interfaces
 unit|sshd.service||SSH
 unit|greetd.service||Session manager
