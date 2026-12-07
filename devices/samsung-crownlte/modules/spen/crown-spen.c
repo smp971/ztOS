@@ -21,7 +21,10 @@
 #include <linux/workqueue.h>
 #include "packet.h"
 
-#define BUS 99
+#define BUS 111
+#define PEN_DRAIN_MAX 16
+#define PEN_RELEASE_MS 300
+#define PEN_RETRY_MS 40
 #define MAX_X CROWN_PEN_MAX_X
 #define MAX_Y CROWN_PEN_MAX_Y
 #define MAX_PRESSURE CROWN_PEN_PRESSURE
@@ -32,13 +35,13 @@ static struct gpio_desc *power_gpio, *firm_gpio, *irq_gpio, *detect_gpio;
 static void __iomem *pinctrl;
 static int old_power_dir = -1, old_power, old_firm_dir = -1, old_firm;
 static int irq = -1;
-static bool tables, registered, active;
+static bool tables, registered, active, irq_paused;
 static bool present;
 static unsigned long samples, errors, idle_releases, last_sample, max_pressure_seen;
 static unsigned long drain_limits, recovered_irqs;
 static DEFINE_MUTEX(report_lock);
 static void pen_watchdog(struct work_struct *work);
-static void drain_packets_locked(void);
+static unsigned long drain_packets_locked(void);
 static DECLARE_DELAYED_WORK(release_work, pen_watchdog);
 module_param(samples, ulong, 0444);
 module_param(errors, ulong, 0444);
@@ -49,7 +52,7 @@ module_param(active, bool, 0444);
 module_param(drain_limits, ulong, 0444);
 module_param(recovered_irqs, ulong, 0444);
 static struct gpiod_lookup_table bus_pins = {
-	.dev_id = "i2c-gpio.99", .table = {
+	.dev_id = "i2c-gpio." __stringify(BUS), .table = {
 		GPIO_LOOKUP_IDX("gpp5", 7, NULL, 0, GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN),
 		GPIO_LOOKUP_IDX("gpp5", 6, NULL, 1, GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN), { }
 	},
@@ -77,62 +80,98 @@ static void release_pen(void)
 
 static void pen_watchdog(struct work_struct *work)
 {
+	unsigned long retry = 0;
+	unsigned long deadline, now;
+
 	mutex_lock(&report_lock);
-	/* A bounded IRQ drain may leave the line asserted. Recover that queue
-	 * in work context instead of waiting for a falling edge that cannot recur. */
-	if (active && gpiod_get_value_cansleep(irq_gpio) > 0) {
+	if (!active)
+		goto out;
+	if (irq_paused) {
 		recovered_irqs++;
-		drain_packets_locked();
+		retry = drain_packets_locked();
+		if (!retry) {
+			irq_paused = false;
+			enable_irq(irq);
+		}
 	}
-	if (present && time_after_eq(jiffies, last_sample + msecs_to_jiffies(300))) {
-		release_pen(); idle_releases++;
+	deadline = last_sample + msecs_to_jiffies(PEN_RELEASE_MS);
+	now = jiffies;
+	if (present && time_after_eq(now, deadline)) {
+		release_pen();
+		idle_releases++;
 	}
+	if (retry)
+		mod_delayed_work(system_wq, &release_work, retry);
+	else if (present)
+		mod_delayed_work(system_wq, &release_work, deadline - now);
+out:
 	mutex_unlock(&report_lock);
 }
 
-static void drain_packets_locked(void)
+/* Returns the delay before draining again when the line remains asserted. */
+static unsigned long drain_packets_locked(void)
 {
 	u8 p[14];
 	struct crown_pen_point point;
 	enum crown_pen_packet_kind kind;
-	int ret, drained = 0;
-again:
-	ret = i2c_master_recv(pen, p, sizeof(p));
-	if (ret != sizeof(p)) { errors++; if (registered) release_pen(); goto done; }
-	if (!READ_ONCE(active) || !READ_ONCE(registered))
-		goto done;
-	kind = crown_pen_decode(p, &point);
-	if (kind == CROWN_PEN_INVALID) errors++;
-	if (kind == CROWN_PEN_RELEASE || kind == CROWN_PEN_INVALID) { release_pen(); goto next; }
-	if (kind == CROWN_PEN_IGNORE) goto next;
-	input_report_abs(input, ABS_X, point.x);
-	input_report_abs(input, ABS_Y, point.y);
-	input_report_abs(input, ABS_PRESSURE, point.pressure);
-	input_report_abs(input, ABS_DISTANCE, point.distance);
-	input_report_key(input, BTN_TOUCH, point.touch);
-	input_report_key(input, BTN_STYLUS, point.stylus);
-	input_report_key(input, BTN_TOOL_RUBBER, point.eraser);
-	input_report_key(input, BTN_TOOL_PEN, !point.eraser);
-	input_sync(input); samples++;
-	if (point.pressure > max_pressure_seen) max_pressure_seen = point.pressure;
-	present = true; last_sample = jiffies;
-	mod_delayed_work(system_wq, &release_work, msecs_to_jiffies(300));
-next:
-	/* IRQ stays low while packets remain. A falling-edge-only single read
-	 * can strand the final release behind an earlier coordinate packet. */
-	if (gpiod_get_value_cansleep(irq_gpio) > 0) {
-		if (++drained < 16) goto again;
-		drain_limits++;
-		mod_delayed_work(system_wq, &release_work, msecs_to_jiffies(1));
+	int level, ret, drained;
+
+	for (drained = 0; drained < PEN_DRAIN_MAX; drained++) {
+		level = gpiod_get_value_cansleep(irq_gpio);
+		if (!level)
+			return 0;
+		ret = level < 0 ? level : i2c_master_recv(pen, p, sizeof(p));
+		if (ret != sizeof(p)) {
+			errors++;
+			return msecs_to_jiffies(PEN_RETRY_MS);
+		}
+		kind = crown_pen_decode(p, &point);
+		if (kind == CROWN_PEN_RELEASE)
+			release_pen();
+		if (kind == CROWN_PEN_INVALID)
+			errors++;
+		if (kind != CROWN_PEN_POINT)
+			continue;
+		input_report_abs(input, ABS_X, point.x);
+		input_report_abs(input, ABS_Y, point.y);
+		input_report_abs(input, ABS_PRESSURE, point.pressure);
+		input_report_abs(input, ABS_DISTANCE, point.distance);
+		input_report_key(input, BTN_TOUCH, point.touch);
+		input_report_key(input, BTN_STYLUS, point.stylus);
+		input_report_key(input, BTN_TOOL_RUBBER, point.eraser);
+		input_report_key(input, BTN_TOOL_PEN, !point.eraser);
+		input_sync(input);
+		samples++;
+		if (point.pressure > max_pressure_seen)
+			max_pressure_seen = point.pressure;
+		present = true;
+		last_sample = jiffies;
 	}
-done:
-	return;
+	drain_limits++;
+	return msecs_to_jiffies(1);
 }
 
 static irqreturn_t pen_event(int number, void *data)
 {
+	unsigned long retry;
+
 	mutex_lock(&report_lock);
-	drain_packets_locked();
+	if (!active || irq_paused)
+		goto out;
+	retry = drain_packets_locked();
+	if (retry) {
+		/* Avoid a level-triggered IRQ storm if I2C stops responding. */
+		irq_paused = true;
+		disable_irq_nosync(irq);
+		mod_delayed_work(system_wq, &release_work, retry);
+	} else if (present) {
+		unsigned long deadline = last_sample + msecs_to_jiffies(PEN_RELEASE_MS);
+		unsigned long now = jiffies;
+
+		mod_delayed_work(system_wq, &release_work,
+				 time_after(deadline, now) ? deadline - now : 0);
+	}
+out:
 	mutex_unlock(&report_lock);
 	return IRQ_HANDLED;
 }
@@ -147,19 +186,26 @@ static int pen_open(struct input_dev *dev)
 	ret = i2c_master_send(pen, &command, 1);
 	if (ret != 1)
 		return ret < 0 ? ret : -EIO;
+	mutex_lock(&report_lock);
 	WRITE_ONCE(active, true);
-	mod_delayed_work(system_wq, &release_work, msecs_to_jiffies(1));
+	enable_irq(irq);
+	mutex_unlock(&report_lock);
 	return 0;
 }
 
 static void pen_close(struct input_dev *dev)
 {
 	u8 command = 0x30;
-	WRITE_ONCE(active, false);
-	cancel_delayed_work_sync(&release_work);
 	mutex_lock(&report_lock);
+	WRITE_ONCE(active, false);
+	/* A paused IRQ is already disabled, including when its line is low. */
+	if (!irq_paused)
+		disable_irq_nosync(irq);
+	irq_paused = false;
 	release_pen();
 	mutex_unlock(&report_lock);
+	synchronize_irq(irq);
+	cancel_delayed_work_sync(&release_work);
 	i2c_master_send(pen, &command, 1);
 }
 
@@ -186,12 +232,10 @@ static int saved_direction(struct gpio_desc *gpio, unsigned int offset)
 
 static void cleanup(void)
 {
+	if (registered) input_unregister_device(input);
 	if (irq >= 0) { free_irq(irq, NULL); irq = -1; }
 	cancel_delayed_work_sync(&release_work);
-	if (input) {
-		if (registered) input_unregister_device(input);
-		else input_free_device(input);
-	}
+	if (input && !registered) input_free_device(input);
 	restore_gpio(firm_gpio, old_firm_dir, old_firm);
 	restore_gpio(power_gpio, old_power_dir, old_power);
 	if (irq_gpio) gpiod_put(irq_gpio);
@@ -263,7 +307,11 @@ static int __init board_init(void)
 	input_set_abs_params(input, ABS_DISTANCE, 0, 255, 0, 0);
 	input_abs_set_res(input, ABS_X, 100); input_abs_set_res(input, ABS_Y, 100);
 	irq = gpiod_to_irq(irq_gpio); if (irq < 0) { ret = irq; goto fail; }
-	ret = request_threaded_irq(irq, NULL, pen_event, IRQF_TRIGGER_FALLING | IRQF_ONESHOT, "crown-spen", NULL);
+	/* Stock wacom,irq_type = IRQ_TYPE_LEVEL_LOW. The line stays low
+	 * until its queue is drained, so the first edge alone is insufficient. */
+	ret = request_threaded_irq(irq, NULL, pen_event,
+				   IRQF_TRIGGER_LOW | IRQF_ONESHOT | IRQF_NO_AUTOEN,
+				   "crown-spen", NULL);
 	if (ret) { irq = -1; goto fail; }
 	ret = input_register_device(input); if (ret) goto fail;
 	registered = true;
