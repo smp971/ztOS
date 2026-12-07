@@ -1,0 +1,14 @@
+[Unit]
+Description=Register Note9 RAW cameras for ztCamera
+Wants=crown-torch.service
+After=crown-torch.service
+ConditionPathExists=/usr/local/lib/crownlte/camera/build.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crown-camera-load
+RemainAfterExit=yes
+TimeoutStartSec=40
+
+[Install]
+WantedBy=multi-user.target

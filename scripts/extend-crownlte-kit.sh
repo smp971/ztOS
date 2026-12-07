@@ -67,6 +67,31 @@ install -m755 "$REPO/devices/samsung-crownlte/tools/crown-superscan" "$KIT/usr/l
 for name in crown-audio crown-voice-firmware crown-sd crown-rtc crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-torch crown-score crown-peripheral-load crown-kernel-match crown-waydroid-ready crown-nfc-load crown-spen crown-gpu-runtime; do
     install -m755 "$REPO/devices/samsung-crownlte/tools/$name" "$KIT/usr/local/sbin/$name"
 done
+if [ -n "${CROWN_CAMERA_MODULE_DIR:-}" ]; then
+    camera="$KIT/usr/local/lib/crownlte/camera"
+    install -d "$camera"
+    install -m644 "$CROWN_CAMERA_MODULE_DIR/"{mc,videodev,zrn-cam}.ko "$camera/"
+    python3 - "$KIT" <<'PY'
+import hashlib,json,subprocess,sys
+from pathlib import Path
+kit=Path(sys.argv[1])
+camera=kit/'usr/local/lib/crownlte/camera'
+identity=json.loads((kit/'usr/local/lib/crownlte/matched-kernel.json').read_text())
+modules={}
+for name in ('mc.ko','videodev.ko','zrn-cam.ko'):
+    module=camera/name
+    release=subprocess.check_output(['modinfo','-F','vermagic',str(module)],text=True).split()[0]
+    if release != identity['release']:
+        raise SystemExit(f'Crown camera kernel release mismatch: {name}')
+    modules[str(module.relative_to(kit))]=hashlib.sha256(module.read_bytes()).hexdigest()
+build={key:identity[key] for key in ('release','config_sha256')}
+build['modules']=modules
+(camera/'build.json').write_text(json.dumps(build,indent=2)+'\n')
+PY
+    install -m755 "$REPO/devices/samsung-crownlte/tools/crown-camera-load" "$KIT/usr/local/sbin/crown-camera-load"
+    install -Dm644 "$REPO/camera/driver/90-zrn-cam.rules" "$KIT/etc/udev/rules.d/90-zrn-cam.rules"
+    ln -sfn /etc/systemd/system/crown-camera.service "$KIT/etc/systemd/system/multi-user.target.wants/crown-camera.service"
+fi
 if [ -n "${CROWN_SD_MODULE:-}" ]; then
     install -Dm644 "$CROWN_SD_MODULE" "$KIT/usr/local/lib/crownlte/sd/crown-sd.ko"
     install -m644 "${CROWN_SD_METADATA:?set the matching SD build metadata}" "$KIT/usr/local/lib/crownlte/sd/crown-sd.build.json"

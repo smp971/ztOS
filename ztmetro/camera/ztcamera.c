@@ -1522,6 +1522,10 @@ static void source_cycle(void) {
 
 /* Rear only; the driver limits how many moves one load may make. */
 static void aperture_toggle(void) {
+	if (raw.crown_live) {
+		note("aperture control is unavailable on this device");
+		return;
+	}
 	if (raw.cam != RAW_REAR) {
 		note("only the rear camera has an aperture");
 		return;
@@ -1537,6 +1541,12 @@ static void aperture_toggle(void) {
 
 static void facing_toggle(void) {
 	static bool ir_parked;	/* IR has no picture yet: the test scene shows, the next tap is rear */
+	if (raw.crown_live) {
+		raw.cam = raw.cam == RAW_FRONT ? RAW_REAR : RAW_FRONT;
+		ui.front = raw.cam == RAW_FRONT;
+		source_start(SRC_RAW);
+		return;
+	}
 	if (src.kind == SRC_RAW || ir_parked) {
 		/* rear, front, IR, each from the one before */
 		raw.cam = ir_parked ? RAW_REAR : raw.cam == RAW_REAR ? RAW_FRONT : RAW_IR;

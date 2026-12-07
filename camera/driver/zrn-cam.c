@@ -63,6 +63,9 @@ int s9p_acpm_pmic_update(u8 reg, u8 val, u8 mask);
  */
 static bool iris_allowed;
 module_param(iris_allowed, bool, 0644);
+static bool crown_live;
+module_param(crown_live, bool, 0444);
+MODULE_PARM_DESC(crown_live, "Enable front and rear RAW preview on Exynos Note9");
 
 enum { PB03, PB02, PMIC_N };
 
@@ -148,7 +151,6 @@ static const struct step rear_off[] = {
 	M(M_CLK_OFF, 0), M(M_RESET_LOW, 10), M(M_BUS_OFF, 0), R(ois_2v8, 0, 0), R(vm_2v8, 0, 0),
 	R(ois_1v8, 0, 0), R(ret_1v0, 0, 100), R(io_1v8, 0, 10),
 };
-#if IS_REACHABLE(CONFIG_VIDEO_DEV)
 /* Note9 stock module-2l3 normal sequence, power_seq_id = 1. */
 static const struct step crown_rear_on[] = {
 	M(M_RESET_LOW, 0), R(ret_1v0, 1, 1), R(a_2v95, 1, 0), R(a_2v15, 1, 1), R(d_1v0, 1, 1),
@@ -161,7 +163,6 @@ static const struct step crown_rear_off[] = {
 	M(M_CLK_OFF, 0), M(M_RESET_LOW, 10), M(M_OIS_RESET_LOW, 0), M(M_BUS_OFF, 0),
 	R(ois_2v8, 0, 0), R(vm_2v8, 0, 0), R(ois_1v8, 0, 0), R(ret_1v0, 0, 100), R(io_1v8, 0, 10),
 };
-#endif
 /* module-3h1.c; star defines USE_BUCK2_REGULATOR_CONTROL. VDDD goes to 1.05 V
  * directly: stock's non-factory path has only that one voltage step. */
 static const struct step front_on[] = {
@@ -211,11 +212,18 @@ static const struct camera cameras[] = {
 	  "gpp4", 6, 7, BANK_GPP4, 0, 6, 1, "gpg2", 3 },
 };
 
+static const struct camera crown_rear = {
+	"rear", crown_rear_on, crown_rear_off,
+	ARRAY_SIZE(crown_rear_on), ARRAY_SIZE(crown_rear_off), 0x10,
+	"gpc0", 0, 1, BANK_GPC0, 3, 4, 0, "gpg2", 6,
+};
+
 static DEFINE_MUTEX(lock);
 static char result[16384];
 static size_t result_len;
 static void __iomem *peri;
 static struct i2c_client *pmic[PMIC_N];
+static struct platform_device *pmic_pdev[PMIC_N];
 static struct i2c_gpio_platform_data i2c_100k = { .udelay = 5 };
 
 static struct gpiod_lookup_table pb03_gpios = {
@@ -260,7 +268,7 @@ static void note(const char *fmt, ...)
 	va_end(args);
 }
 
-static int pmic_buses(void)
+static int pmic_buses(bool front_only)
 {
 	static const struct { int bus; struct gpiod_lookup_table *t; u8 addr; int id; } b[] = {
 		{ BUS_PB03, &pb03_gpios, ADDR_PB03, PB03 },
@@ -273,7 +281,7 @@ static int pmic_buses(void)
 		struct i2c_adapter *ad;
 		struct i2c_client *c;
 
-		if (pmic[b[i].id])
+		if (pmic[b[i].id] || (front_only && b[i].id == PB03))
 			continue;
 		gpiod_add_lookup_table(b[i].t);
 		pd = platform_device_register_data(NULL, "i2c-gpio", b[i].bus, &i2c_100k, sizeof(i2c_100k));
@@ -295,8 +303,49 @@ static int pmic_buses(void)
 			return PTR_ERR(c);
 		}
 		pmic[b[i].id] = c;
+		pmic_pdev[b[i].id] = pd;
 	}
 	return 0;
+}
+
+static struct i2c_adapter *torch_bus;
+static struct device *torch_pmic;
+
+static void crown_pmic_put(void)
+{
+	pmic[PB02] = NULL;
+	put_device(torch_pmic);
+	i2c_put_adapter(torch_bus);
+	torch_pmic = NULL;
+	torch_bus = NULL;
+}
+
+/* The flashlight owns S2MPB02 on Crown. Hold its client for the whole capture. */
+static int crown_pmic_get(bool front)
+{
+	int ret = -ENODEV;
+
+	torch_bus = i2c_get_adapter(95);
+	if (!torch_bus)
+		return ret;
+	torch_pmic = device_find_child_by_name(&torch_bus->dev, "95-0059");
+	if (!torch_pmic)
+		goto put;
+	pmic[PB02] = i2c_verify_client(torch_pmic);
+	if (!pmic[PB02] || pmic[PB02]->adapter != torch_bus ||
+	    i2c_smbus_read_byte_data(pmic[PB02], 0x1d) != 0x90)
+		goto put;
+	ret = pmic_buses(front);
+	if (!ret && !front) {
+		ret = i2c_smbus_read_byte_data(pmic[PB03], 0);
+		if (ret >= 0)
+			ret = 0;
+	}
+	if (!ret)
+		return 0;
+put:
+	crown_pmic_put();
+	return ret;
 }
 
 static int rail_set(const struct rail *r, bool on)
@@ -544,6 +593,27 @@ static int power_on(const struct camera *c, bool rails_only)
 	return 0;
 }
 
+static int crown_check_rails(const struct camera *c)
+{
+	unsigned int i;
+
+	for (i = 0; i < c->n_on; i++) {
+		const struct rail *r = c->on[i].rail;
+		int enabled;
+
+		if (!r)
+			continue;
+		enabled = i2c_smbus_read_byte_data(pmic[r->pmic], r->en_reg);
+		if (enabled < 0)
+			return enabled;
+		if (enabled & r->en_mask) {
+			note("%s: %s is already enabled", c->name, r->name);
+			return -EBUSY;
+		}
+	}
+	return 0;
+}
+
 static int read16(struct i2c_client *cl, u16 reg, void *buf, int len)
 {
 	u8 a[2] = { reg >> 8, reg & 0xff };
@@ -554,6 +624,19 @@ static int read16(struct i2c_client *cl, u16 reg, void *buf, int len)
 	int ret = i2c_transfer(cl->adapter, m, 2);
 
 	return ret == 2 ? 0 : (ret < 0 ? ret : -EIO);
+}
+
+static int crown_check_sensor(const struct camera *c, u16 expected)
+{
+	u8 id[2];
+	int ret = read16(sensor, 0x0000, id, sizeof(id));
+
+	if (ret) {
+		note("%s: sensor identification failed: %d", c->name, ret);
+		return ret;
+	}
+	note("%s: chip ID 0x%02x%02x", c->name, id[0], id[1]);
+	return ((id[0] << 8) | id[1]) == expected ? 0 : -ENODEV;
 }
 
 static void read_id(const struct camera *c)
@@ -678,7 +761,7 @@ static int act_bus_on(void)
 	ad = i2c_get_adapter(BUS_ACT);
 	if (!ad)
 		return -ENODEV;
-	a = i2c_new_dummy_device(ad, ADDR_APERTURE);
+	a = crown_live ? NULL : i2c_new_dummy_device(ad, ADDR_APERTURE);
 	f = i2c_new_dummy_device(ad, ADDR_FOCUS);
 	i2c_put_adapter(ad);
 	if (!IS_ERR(a))
@@ -790,12 +873,14 @@ static int af_position(int pos)
 }
 
 /* Stock's ID check against the DT's vendor_product_id pairs */
-static bool af_known(void)
+static bool af_known(bool front)
 {
 	int f3 = i2c_smbus_read_byte_data(af_cl, 0xf3);
 	int r3 = i2c_smbus_read_byte_data(af_cl, 0x03);
 
 	note("focus: id f3=%d 03=%d", f3, r3);
+	if (crown_live)
+		return front ? r3 == 0x0c : f3 == 0x0e || r3 == 0x09 || r3 == 0x0e;
 	return f3 == 0x0e || r3 == 0x09 || r3 == 0x0e || r3 == 0x0c;
 }
 
@@ -865,7 +950,7 @@ static void act_run(bool move)
 		}
 	}
 	act_snapshot(af_cl, "focus before");
-	if (!af_known()) {
+	if (!af_known(false)) {
 		note("focus: no known product ID, not moved");
 	} else if (move) {
 		ret = af_move();
@@ -925,7 +1010,7 @@ static ssize_t run_write(struct file *f, const char __user *ubuf, size_t len, lo
 	}
 	result_len = 0;
 	result[0] = 0;
-	ret = pmic_buses();
+	ret = pmic_buses(false);
 	if (ret) {
 		note("PMIC buses: %d", ret);
 		goto done;
@@ -1074,18 +1159,22 @@ static int reboot_cb(struct notifier_block *nb, unsigned long a, void *d)
 static struct notifier_block reboot_nb = { .notifier_call = reboot_cb };
 
 static struct platform_device *ctl_pdev;
+static struct dentry *cam_debugfs;
+static bool use_v4l2;
 
 static int __init zrn_cam_init(void)
 {
-	struct dentry *d;
+	bool crown = of_machine_is_compatible("samsung,crownlte");
 	int ret;
-	bool use_v4l2 = false;
 
 #if IS_REACHABLE(CONFIG_VIDEO_DEV)
-	if (rear_v4l2 && !of_machine_is_compatible("samsung,crownlte"))
-		return -ENODEV;
 	use_v4l2 = rear_v4l2;
 #endif
+	if ((!crown && (crown_live || use_v4l2)) ||
+	    (crown && !crown_live && !use_v4l2))
+		return -ENODEV;
+	if (crown_live && use_v4l2)
+		return -EINVAL;
 
 	/* gpiod lookups need a device; nothing is requested until a write */
 	ctl_pdev = platform_device_register_simple("zrn-cam", -1, NULL, 0);
@@ -1115,21 +1204,22 @@ static int __init zrn_cam_init(void)
 			goto unregister_notifier;
 	}
 #endif
-	d = debugfs_create_dir("zrn-cam", NULL);
-	debugfs_create_file("result", 0400, d, NULL, &result_fops);
 	if (!use_v4l2) {
-		debugfs_create_file("run", 0200, d, NULL, &run_fops);
-		debugfs_create_file("frame", 0400, d, NULL, &frame_fops);
-		if (misc_register(&live_misc))
-			pr_warn("zrn-cam: no /dev/zrn-cam\n");
+		ret = misc_register(&live_misc);
+		if (ret)
+			goto unregister_notifier;
+	}
+	cam_debugfs = debugfs_create_dir("zrn-cam", NULL);
+	debugfs_create_file("result", 0400, cam_debugfs, NULL, &result_fops);
+	if (!crown) {
+		debugfs_create_file("run", 0200, cam_debugfs, NULL, &run_fops);
+		debugfs_create_file("frame", 0400, cam_debugfs, NULL, &frame_fops);
 	}
 	pr_info("zrn-cam: loaded, idle\n");
 	return 0;
 
-#if IS_REACHABLE(CONFIG_VIDEO_DEV)
 unregister_notifier:
 	unregister_reboot_notifier(&reboot_nb);
-#endif
 unregister_ws:
 	wakeup_source_unregister(stream_ws);
 unmap_peri:
@@ -1140,6 +1230,43 @@ unregister_platform:
 	return ret;
 }
 module_init(zrn_cam_init);
+
+static void __exit zrn_cam_exit(void)
+{
+	void __iomem *maps[] = { csis_dma, sys_phy, pmu, top_cmu, apm_mbox, apm_sram, peri };
+	unsigned int i;
+
+	unregister_reboot_notifier(&reboot_nb);
+	debugfs_remove_recursive(cam_debugfs);
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+	if (use_v4l2) {
+		video_unregister_device(&cam_v4l2_video);
+		v4l2_device_unregister(&cam_v4l2_dev);
+		cancel_work_sync(&cam_capture);
+	}
+#endif
+	if (!use_v4l2)
+		misc_deregister(&live_misc);
+	if (live_buf)
+		dma_free_coherent(ctl_dev, LIVE_SIZE, live_buf, live_dma);
+	if (frame)
+		dma_free_coherent(ctl_dev, FRAME_SIZE, frame, frame_dma);
+	for (i = 0; i < PMIC_N; i++) {
+		if (!pmic_pdev[i])
+			continue;
+		i2c_unregister_device(pmic[i]);
+		platform_device_unregister(pmic_pdev[i]);
+		gpiod_remove_lookup_table(i == PB03 ? &pb03_gpios : &pb02_gpios);
+	}
+	wakeup_source_unregister(stream_ws);
+	gpiod_remove_lookup_table(&ctl_gpios);
+	csis_unmap_path();
+	for (i = 0; i < ARRAY_SIZE(maps); i++)
+		if (maps[i])
+			iounmap(maps[i]);
+	platform_device_unregister(ctl_pdev);
+}
+module_exit(zrn_cam_exit);
 #if IS_REACHABLE(CONFIG_VIDEO_DEV)
 MODULE_SOFTDEP("pre: i2c-gpio videodev");
 #else

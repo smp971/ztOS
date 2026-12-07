@@ -46,6 +46,7 @@ static DEFINE_SPINLOCK(live_slock);
 static unsigned long live_read_at;
 static bool live_stop_asked;
 static bool live_tp;
+static atomic_t crown_live_open = ATOMIC_INIT(0);
 static size_t live_area = FRAME_AREA;
 static unsigned int live_bufs = LIVE_BUFS;
 static bool af_up;
@@ -87,6 +88,8 @@ static void af_down(void)
 	}
 	af_position(0);
 	msleep(30);
+	if (crown_live && live_cam == &crown_rear)
+		act_write(af_cl, 0x02, 0x20);
 	act_bus_off();
 	af_up = false;
 }
@@ -94,21 +97,22 @@ static void af_down(void)
 /* Under the lock, camera streaming. Stock's order: first position, then active mode. */
 static int af_goto(int pos)
 {
+	bool front = live_cam == &cameras[1];
 	int ret;
 
 	if (!af_up) {
-		act_select(live_cam == &cameras[1]);
+		act_select(front);
 		ret = act_bus_on();
 		if (ret) {
 			act_bus_off();
 			return ret;
 		}
-		if (!af_known()) {
+		if (!af_known(front)) {
 			act_bus_off();
 			return -ENODEV;
 		}
 		ret = af_position(AF_FIRST);
-		usleep_range(2000, 2100);
+		wait_us(crown_live && front ? 10000 : 2000);
 		if (!ret)
 			ret = act_write(af_cl, 0x02, 0x00);
 		if (ret) {
@@ -125,8 +129,14 @@ static int af_goto(int pos)
 static void live_power_down(void)
 {
 	power_off(live_cam);
+	if (ois_reset_gpio) {
+		gpiod_put(ois_reset_gpio);
+		ois_reset_gpio = NULL;
+	}
 	gpiod_put(reset_gpio);
 	reset_gpio = NULL;
+	if (crown_live)
+		crown_pmic_put();
 }
 
 static int live_thread(void *d)
@@ -199,9 +209,9 @@ static int live_thread(void *d)
 	live_info.stopped = why;
 	spin_unlock(&live_slock);
 	live_task = NULL;
-	mutex_unlock(&lock);
 	complete_all(&live_done);
-	return 0;
+	mutex_unlock(&lock);
+	module_put_and_kthread_exit(0);
 }
 
 static int live_start(bool front, bool full)
@@ -216,37 +226,67 @@ static int live_start(bool front, bool full)
 		ret = -EBUSY;
 		goto out;
 	}
+	if (READ_ONCE(stop_now)) {
+		ret = -ESHUTDOWN;
+		goto out;
+	}
 	result_len = 0;
 	result[0] = 0;
+	live_cam = front ? &cameras[1] : crown_live ? &crown_rear : &cameras[0];
+	__pm_stay_awake(stream_ws);
+	if (crown_live) {
+		ret = battery_mc() >= LIVE_HOT_MC ? -EBUSY : crown_receiver_ready();
+		if (ret)
+			goto relax;
+		ret = crown_pmic_get(front);
+	} else {
+		ret = pmic_buses(false);
+	}
+	if (ret)
+		goto relax;
+	if (crown_live) {
+		ret = crown_check_rails(live_cam);
+		if (ret)
+			goto put_pmic;
+	}
 	if (!top_cmu)
 		top_cmu = ioremap(0x1a240000, 0x3000);
-	ret = pmic_buses();
-	if (!ret)
-		ret = csis_map(p);
+	ret = top_cmu ? csis_map(p) : -ENOMEM;
 	if (ret)
-		goto out;
+		goto put_pmic;
 	if (readl(csis + CSIS_VERSION) != 0x05010000) {
 		ret = -ENODEV;
-		goto out;
+		goto put_pmic;
 	}
 	if (!live_buf) {
 		live_buf = dma_alloc_coherent(ctl_dev, LIVE_SIZE, &live_dma, GFP_KERNEL);
 		if (!live_buf) {
 			ret = -ENOMEM;
-			goto out;
+			goto put_pmic;
 		}
 	}
 	ret = apm_set(7, INTCAM_KHZ);
 	if (ret)
-		goto out;
-	live_cam = front ? &cameras[1] : &cameras[0];
+		goto put_pmic;
 	reset_gpio = gpiod_get(ctl_dev, front ? "reset-front" : "reset-rear", GPIOD_OUT_LOW);
 	if (IS_ERR(reset_gpio)) {
 		ret = PTR_ERR(reset_gpio);
 		reset_gpio = NULL;
-		goto out;
+		goto put_pmic;
+	}
+	if (crown_live && !front) {
+		ois_reset_gpio = gpiod_get(ctl_dev, "reset-ois", GPIOD_OUT_LOW);
+		if (IS_ERR(ois_reset_gpio)) {
+			ret = PTR_ERR(ois_reset_gpio);
+			ois_reset_gpio = NULL;
+			gpiod_put(reset_gpio);
+			reset_gpio = NULL;
+			goto put_pmic;
+		}
 	}
 	ret = power_on(live_cam, false);
+	if (!ret && crown_live)
+		ret = crown_check_sensor(live_cam, front ? 0x3081 : 0x20c3);
 	if (ret)
 		goto off;
 	live_area = full ? LIVE_FULL_AREA : FRAME_AREA;
@@ -267,7 +307,6 @@ static int live_start(bool front, bool full)
 		ret = cis_write8(0x0601, 2);
 	if (ret)
 		goto off;
-	__pm_stay_awake(stream_ws);
 	writel(0, csis_vc + VC_FMT);
 	writel(p->w, csis_vc + VC_RESOL);
 	live_addr(0);
@@ -289,7 +328,6 @@ static int live_start(bool front, bool full)
 	cis_write8(0x0104, 0);
 	if (ret) {
 		csis_off();
-		__pm_relax(stream_ws);
 		goto off;
 	}
 	memset(&live_info, 0, sizeof(live_info));
@@ -306,16 +344,24 @@ static int live_start(bool front, bool full)
 		ret = PTR_ERR(t);
 		cis_write8(0x0100, 0);
 		csis_off();
-		__pm_relax(stream_ws);
 		goto off;
 	}
 	live_task = t;
+	__module_get(THIS_MODULE);
 	wake_up_process(t);
 	goto out;
 off:
 	live_power_down();
 	live_info.stopped = LS_FAILED;
+	goto relax;
+put_pmic:
+	if (crown_live)
+		crown_pmic_put();
+relax:
+	__pm_relax(stream_ws);
 out:
+	if (ret && crown_live)
+		note("%s: camera start failed: %d", front ? "front" : "rear", ret);
 	mutex_unlock(&lock);
 	return ret;
 }
@@ -363,6 +409,8 @@ static ssize_t live_write(struct file *f, const char __user *ubuf, size_t len, l
 		}
 		mutex_unlock(&lock);
 	} else if (!strcmp(cmd, "ap15") || !strcmp(cmd, "ap24")) {
+		if (crown_live)
+			return -EOPNOTSUPP;
 		mutex_lock(&lock);
 		if (live_task && live_cam == &cameras[0]) {
 			if (!af_up) {
@@ -405,9 +453,18 @@ static int live_mmap(struct file *f, struct vm_area_struct *vma)
 	return dma_mmap_coherent(ctl_dev, vma, live_buf, live_dma, vma->vm_end - vma->vm_start);
 }
 
+static int live_open(struct inode *i, struct file *f)
+{
+	if (crown_live && atomic_cmpxchg(&crown_live_open, 0, 1))
+		return -EBUSY;
+	return nonseekable_open(i, f);
+}
+
 static int live_release(struct inode *i, struct file *f)
 {
 	live_stop();
+	if (crown_live)
+		atomic_set(&crown_live_open, 0);
 	return 0;
 }
 
@@ -473,7 +530,7 @@ static long live_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 }
 
 static const struct file_operations live_fops = {
-	.owner = THIS_MODULE, .write = live_write, .read = live_read,
+	.owner = THIS_MODULE, .open = live_open, .write = live_write, .read = live_read,
 	.mmap = live_mmap, .release = live_release, .unlocked_ioctl = live_ioctl,
 };
 static struct miscdevice live_misc = {

@@ -1,27 +1,51 @@
 # Camera on the Galaxy S9: plan for raw capture (2026-10-18)
 
-## Note9 primary rear camera
+## Note9 front and primary rear cameras
+
+On the Exynos Note9 (`crownlte`), `zrn-cam.ko crown_live=1` registers
+`/dev/zrn-cam` for the Camera app. Opening the preview powers only the
+selected sensor. The driver uses the Note9 rear OIS reset sequence,
+shares the flashlight I²C client and checks the sensor and focus actuator
+IDs before sending their mode or lens settings. Only one app can own the
+Note9 capture device at a time.
+
+Hardware test on SM-N960F confirmed the rear S5K2L3 and front S5K3H1
+with the sensors' color bars. Both preview and full-resolution RAW frames
+arrived without receiver errors in the test.
+
+| Camera | Preview | Full-resolution still |
+| --- | --- | --- |
+| Rear main (S5K2L3) | 2016 × 1512 | 4032 × 3024 |
+| Front (S5K3H1) | 1632 × 1224 | 3264 × 2448 |
+
+Use the Camera app's facing button to switch between those two sensors.
+It uses Panfrost to develop the Bayer frames, with contrast autofocus on
+both cameras. Rear variable aperture,
+the telephoto sensor and the iris camera remain experimental.
+
+Build with `BUILD_CROWN_CAMERA=1` in `media/build.sh` using the flashed
+kernel's own build inputs and exports. When extending a matched Note9 kit,
+point `CROWN_CAMERA_MODULE_DIR` at the directory containing `mc.ko`,
+`videodev.ko` and `zrn-cam.ko` from that build. `crown-camera.service`
+verifies those modules and registers the idle camera device after the
+flashlight driver is ready. The service never starts image capture.
+
+### Rear V4L2 diagnostics
 
 The Crown prototype exposes one 2016 × 1512 `GB10` Bayer frame per V4L2
 read. The first capture uses the sensor's test pattern by default. Opening
 the node and querying its format leave the sensor idle. The capture checks
 the receiver power domain and the S5K2L3 chip ID, then powers the sensor
 down after the frame. It shares the Crown flashlight's S2MPB02 I²C client.
-The Note9 has reported `GB10` and the expected frame geometry on
-`/dev/video0`. The first capture attempt exposed a conflict with the S Pen
-adapter number. The camera now uses bus 110 for S2MPB03. This build still
-needs a captured frame on hardware.
+The first capture attempt exposed a conflict with the S Pen adapter number.
+The camera now uses bus 110 for S2MPB03.
 
-Build the module with `BUILD_CROWN_CAMERA=1` in `media/build.sh`, using
-the flashed kernel's own build inputs and exports. The optional module
-registers the node only when loaded with `rear_v4l2=1` on Crown. It uses
-read I/O and does not provide the V4L2 streaming queue or an Android camera
-HAL. The original S9 diagnostic interface remains the default.
+Use `rear_v4l2=1` instead of `crown_live=1` to register the diagnostic
+V4L2 node. It uses read I/O. Both driver modes require exclusive access
+to the receiver and sensor.
 
 The Note9 stock DTS selects power sequence 1, which raises a separate OIS
-reset after releasing the sensor reset. The first hardware capture should
-use color bars and be attended. Video preview, focus controls and additional
-sensors are separate work. [Samsung downstream sensor module](https://github.com/LineageOS/android_kernel_samsung_universal9810/blob/5a2dd7d6f3a05168d2f1303c3b29e9e9fa39b781/drivers/media/platform/exynos/fimc-is2/sensor/module_framework/modules/fimc-is-device-module-2l3.c)
+reset after releasing the sensor reset. [Samsung downstream sensor module](https://github.com/LineageOS/android_kernel_samsung_exynos9810/blob/lineage-20/drivers/media/platform/exynos/fimc-is2/sensor/module_framework/modules/fimc-is-device-module-2l3.c)
 
 ## Galaxy S9
 

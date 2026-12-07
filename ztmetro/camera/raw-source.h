@@ -18,6 +18,7 @@
 #include <GLES2/gl2ext.h>
 
 #define RAW_DEV		"/dev/zrn-cam"
+#define RAW_CROWN_MODE	"/sys/module/zrn_cam/parameters/crown_live"
 #define RAW_BUFS	4
 #define RAW_FULL_AREA	(4032u * 2 * 3024)
 #define RAW_POOL	(2 * (size_t)RAW_FULL_AREA)
@@ -49,6 +50,7 @@ static struct {
 	unsigned tex[RAW_BUFS];
 	float unpack[4];
 	bool zero_copy;
+	bool crown_live;
 	unsigned upload_tex;
 	/* what the frame becomes */
 	unsigned out_tex, fbo;
@@ -125,10 +127,10 @@ static void raw_set_exposure(int c, int g) {
 	raw_say(cmd);
 }
 
-static void raw_set_focus(int pos) {
+static bool raw_set_focus(int pos) {
 	char cmd[24];
 	snprintf(cmd, sizeof(cmd), "af %d", pos);
-	raw_say(cmd);
+	return raw_say(cmd);
 }
 
 /* Focus waits for exposure: a dark frame's noise scores as sharp at any lens position. */
@@ -146,11 +148,16 @@ static void raw_focus_sweep(void) {
 	raw.af_wait = AF_SETTLE;
 	raw.af_lo = 0;
 	raw.af_hi = 511;
-	raw_set_focus(0);
+	if (!raw_set_focus(0))
+		raw.af = AF_IDLE;
 }
 
 static bool raw_open(enum raw_cam cam) {
 	raw_close();
+	FILE *mode = fopen(RAW_CROWN_MODE, "r");
+	raw.crown_live = mode && fgetc(mode) == 'Y';
+	if (mode)
+		fclose(mode);
 	raw.cam = cam;
 	raw.seq = 0;
 	raw.drawn = 0;
@@ -163,6 +170,8 @@ static bool raw_open(enum raw_cam cam) {
 		return false;
 	}
 	if (!raw_say(cam == RAW_FRONT ? "front" : "rear")) {
+		fprintf(stderr, "ztcamera: %s camera start failed: %s\n",
+			cam == RAW_FRONT ? "front" : "rear", strerror(errno));
 		raw_close();
 		return false;
 	}

@@ -86,12 +86,6 @@ static const struct v4l2_ioctl_ops cam_v4l2_ioctl_ops = {
 
 static int cam_capture_frame(void)
 {
-	struct camera rear = cameras[0];
-	struct device *torch_pmic;
-	struct i2c_adapter *torch_bus;
-	void __iomem *domain;
-	u32 status;
-	u8 id[2];
 	int ret;
 
 	if (READ_ONCE(stop_now))
@@ -99,40 +93,19 @@ static int cam_capture_frame(void)
 	if (battery_mc() >= LIVE_HOT_MC)
 		return -EBUSY;
 
-	/* Read always-on PMU status before touching a possibly gated block. */
-	domain = ioremap(0x1406404c, sizeof(u32));
-	if (!domain)
-		return -ENOMEM;
-	status = readl(domain);
-	iounmap(domain);
-	if ((status & 0xf) != 0xf)
-		return -EHOSTDOWN;
+	ret = crown_receiver_ready();
+	if (ret)
+		return ret;
 	if (!top_cmu)
 		top_cmu = ioremap(0x1a240000, 0x3000);
 	if (!top_cmu)
 		return -ENOMEM;
 
-	/* Crown's flashlight already owns the S2MPB02 bus and client. */
-	torch_bus = i2c_get_adapter(95);
-	if (!torch_bus)
-		return -ENODEV;
-	torch_pmic = device_find_child_by_name(&torch_bus->dev, "95-0059");
-	if (!torch_pmic) {
-		ret = -ENODEV;
-		goto put_bus;
-	}
-	pmic[PB02] = i2c_verify_client(torch_pmic);
-	if (!pmic[PB02] || pmic[PB02]->adapter != torch_bus ||
-	    i2c_smbus_read_byte_data(pmic[PB02], 0x1d) != 0x90) {
-		ret = -ENODEV;
-		goto put_pmic;
-	}
-
-	ret = pmic_buses();
+	ret = crown_pmic_get(false);
 	if (ret)
-		goto put_pmic;
-	ret = i2c_smbus_read_byte_data(pmic[PB03], 0);
-	if (ret < 0)
+		return ret;
+	ret = crown_check_rails(&crown_rear);
+	if (ret)
 		goto put_pmic;
 
 	reset_gpio = gpiod_get(ctl_dev, "reset-rear", GPIOD_OUT_LOW);
@@ -148,31 +121,19 @@ static int cam_capture_frame(void)
 		goto put_reset;
 	}
 
-	rear.on = crown_rear_on;
-	rear.off = crown_rear_off;
-	rear.n_on = ARRAY_SIZE(crown_rear_on);
-	rear.n_off = ARRAY_SIZE(crown_rear_off);
-
-	ret = power_on(&rear, false);
+	ret = power_on(&crown_rear, false);
 	if (!ret)
-		ret = read16(sensor, 0x0000, id, sizeof(id));
-	if (!ret && (id[0] != 0x20 || id[1] != 0xc3)) {
-		dev_warn(ctl_dev, "unexpected rear camera ID %02x%02x\n", id[0], id[1]);
-		ret = -ENODEV;
-	}
+		ret = crown_check_sensor(&crown_rear, 0x20c3);
 	if (!ret)
 		ret = stream_run(false, true, v4l2_test_pattern, true);
-	power_off(&rear);
+	power_off(&crown_rear);
 	gpiod_put(ois_reset_gpio);
 	ois_reset_gpio = NULL;
 put_reset:
 	gpiod_put(reset_gpio);
 	reset_gpio = NULL;
 put_pmic:
-	pmic[PB02] = NULL;
-	put_device(torch_pmic);
-put_bus:
-	i2c_put_adapter(torch_bus);
+	crown_pmic_put();
 	return ret;
 }
 

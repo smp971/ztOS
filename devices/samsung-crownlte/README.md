@@ -48,7 +48,8 @@ Status updated **6 December 2026**.
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
 | microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks, reader restart and mounting after a full reboot passed. About 3.1 MB/s in the accepted legacy PIO mode; other filesystems remain separate tests. |
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
-| Cameras / iris / GNSS | Experimental / unvalidated | An opt-in [primary rear RAW capture driver](../../camera/README.md#note9-primary-rear-camera) is under test. Other cameras, iris authentication and GNSS are unvalidated. See [IRIS.md](IRIS.md). |
+| Front and main rear cameras | Works in ztCamera | [Native RAW capture and ztCamera](../../camera/README.md#note9-front-and-primary-rear-cameras). Live preview, facing switch and autofocus verified on both sensors. |
+| Telephoto / iris / GNSS | Unvalidated | See [IRIS.md](IRIS.md) for the iris sensor. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
 | Suspend / RTC | Screen-off and awake alarms accepted | The experimental backend entered AP sleep but woke before the RTC alarm. Automatic suspend stays disabled. See [SLEEP.md](SLEEP.md). |
 | Internal Android dual boot | Prototype under test | Default ztOS boot, dynamic Samsung tree capture and a visible menu passed. The fixed 26 MHz timer and panel update are confirmed; physical selection and internal Android boot remain unaccepted. |

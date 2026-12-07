@@ -288,13 +288,37 @@ static void rmw(void __iomem *r, u32 mask, u32 val)
 	writel((readl(r) & ~mask) | val, r);
 }
 
+static int crown_receiver_ready(void)
+{
+	/* This PMU status is readable even when the ISPPRE domain is off. */
+	void __iomem *domain = ioremap(0x1406404c, sizeof(u32));
+	u32 status;
+
+	if (!domain)
+		return -ENOMEM;
+	status = readl(domain);
+	iounmap(domain);
+	if ((status & 0xf) != 0xf) {
+		note("ISPPRE power domain is off (0x%08x)", status);
+		return -EHOSTDOWN;
+	}
+	return 0;
+}
+
+static void csis_unmap_path(void)
+{
+	if (csis)
+		iounmap(csis);
+	if (csis_phy)
+		iounmap(csis_phy);
+	if (csis_vc)
+		iounmap(csis_vc);
+	csis = csis_phy = csis_vc = NULL;
+}
+
 static int csis_map(const struct csi_path *p)
 {
-	if (csis) {
-		iounmap(csis);
-		iounmap(csis_phy);
-		iounmap(csis_vc);
-	}
+	csis_unmap_path();
 	pth = p;
 	csis = ioremap(p->csis, 0x1000);
 	csis_phy = ioremap(p->phy, 0x10000);
