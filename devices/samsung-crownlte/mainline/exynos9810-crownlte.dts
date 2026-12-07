@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/* Galaxy Note9 SM-N960F, minimal RAM boot using the upstream Exynos 9810. */
+#include "exynos9810-starlte.dts"
+
+/ {
+	model = "Samsung Galaxy Note9 (SM-N960F)";
+	compatible = "samsung,crownlte", "samsung,exynos9810";
+
+	memory@80000000 {
+		reg = <0x0 0x80000000 0x3c800000>,
+		      <0x0 0xc0000000 0x20000000>,
+		      <0x0 0xe1900000 0x1e700000>,
+		      <0x8 0x80000000 0x80000000>,
+		      <0x9 0x00000000 0x80000000>;
+	};
+
+	reserved-memory {
+		sec-debug@80000000 {
+			reg = <0x0 0x80000000 0x2000>;
+			no-map;
+		};
+		sboot-logs@91202000 {
+			reg = <0x0 0x91202000 0x59a000>;
+			no-map;
+		};
+		rkp@af600000 {
+			reg = <0x0 0xaf600000 0x2400000>;
+			no-map;
+		};
+		tima@b8000000 {
+			reg = <0x0 0xb8000000 0x200000>;
+			no-map;
+		};
+		seclog@c0000000 {
+			reg = <0x0 0xc0000000 0x80000>;
+			no-map;
+		};
+		secure-camera@e1900000 {
+			reg = <0x0 0xe1900000 0x1e00000>;
+			no-map;
+		};
+		/* Keep the modem, audio DSP and snapshot regions unavailable. */
+		firmware@f0000000 {
+			reg = <0x0 0xf0000000 0xed10000>;
+			no-map;
+		};
+		ramoops@fed10000 {
+			compatible = "ramoops";
+			reg = <0x0 0xfed10000 0x8000>;
+			record-size = <0x4000>;
+			console-size = <0x4000>;
+			max-reason = <4>; /* KMSG_DUMP_SHUTDOWN */
+		};
+		firmware@fed18000 {
+			reg = <0x0 0xfed18000 0x12e8000>;
+			no-map;
+		};
+	};
+};
+
+&pmu_system_controller {
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x80c>; /* INFORM3 */
+		mode-normal = <0x12345670>;
+		mode-recovery = <0x12345674>;
+	};
+};

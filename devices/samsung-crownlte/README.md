@@ -21,11 +21,12 @@ Other Note9 variants and board revisions have not been accepted by this port.
 These entries describe the installed prototype and accumulated physical tests.
 A successful CI build verifies compilation and packaging, not hardware behavior.
 Detailed evidence and earlier bring-up stages are in [BRINGUP.md](BRINGUP.md).
-Status updated **6 December 2026**.
+Status updated **7 December 2026**.
 
 | Component | State | What has been confirmed / what remains |
 |---|---|---|
 | Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed with the matched hardware kit. |
+| Upstream kernel RAM boot | Minimal probe verified | [Linux 7.4-rc6 RAM probe](mainline/README.md) reached userspace, displayed a 1440 × 2960 framebuffer console and restarted into ztOS. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | Brightness | Software dimming confirmed | Settings → Display adjusts the composited image even with the bootloader framebuffer. OLED panel brightness control still requires native panel support. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |

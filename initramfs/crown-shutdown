@@ -6,6 +6,15 @@ export PATH=/bin
 [ "$$" = 1 ] || { echo 'Crown exit ramfs must run as PID 1'; exit 1; }
 # Do not retain an inherited working directory in the departing filesystem.
 cd / || exit 1
+# systemd can retain journal sockets during kexec. Their bound paths keep
+# the departing /run mount busy, even after journald and its clients stop.
+for path in /proc/$$/fd/*; do
+    fd=${path##*/}
+    case "$fd" in 0|1|2|''|*[!0-9]*) continue ;; esac
+    case "$(readlink "$path" 2>/dev/null)" in
+        socket:*) eval "exec $fd>&-" ;;
+    esac
+done
 verb=${1:-reboot}
 parameter=
 [ ! -r /run/systemd/reboot-param ] || read -r parameter < /run/systemd/reboot-param
@@ -14,12 +23,15 @@ fail() {
     log "$*; refusing final reboot before storage is detached"
     # Keep a diagnostic path after systemd has stopped SSH and the getty.
     # This is the same physical USB serial console used by the boot stage.
+    rescue_shell=
     if [ -c /dev/ttyGS0 ]; then
         setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1' &
+        rescue_shell=$!
     fi
     while :; do
         if [ -e /run/crown-shutdown-retry ]; then
             rm /run/crown-shutdown-retry
+            [ -z "$rescue_shell" ] || kill -HUP "$rescue_shell" 2>/dev/null || true
             exec /shutdown "$verb"
         fi
         sleep 1
