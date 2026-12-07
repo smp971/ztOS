@@ -4402,7 +4402,7 @@ static void ramp_write(int fd, int level) {
 
 /* the settings page follows this file; written once a move has landed, not
  * for every step */
-static void ramp_publish(double l) {
+static void brightness_publish(double l) {
 	const char *runtime = getenv("XDG_RUNTIME_DIR");
 	if (!runtime) return;
 	char p[256], tmp[260], text[16];
@@ -4453,7 +4453,7 @@ static void *bl_ramp_thread(void *data) {
 			/* the kernel drops a level it finds the DECON busy for: this
 			 * one is the last, so it goes twice */
 			ramp_write(fd, level);
-			ramp_publish(cur);
+			brightness_publish(cur);
 			continue;
 		}
 		next.tv_nsec += BL_RAMP_STEP_NS;
@@ -4688,12 +4688,15 @@ static void backlight_init(struct zt_server *server) {
 
 /* 1..100 %: a hand, or anything else that is not the light sensor. */
 static void backlight_set(int percent) {
-	if (!backlight_usable()) {
-		return;
-	}
 	if (percent < 1) percent = 1;
 	if (percent > 100) percent = 100;
 	bl.target = percent;
+	if (!backlight_usable()) {
+		/* With simple-framebuffer, the compositor shades the pixels. */
+		brightness_publish(percent);
+		if (bl.server) damage(bl.server);
+		return;
+	}
 	if (bl.mode == BL_TABLE) {
 		ramp_goal(percent, 0.0, false);
 		return;
@@ -4701,23 +4704,7 @@ static void backlight_set(int percent) {
 	/* Publish the effective brightness: on the S9 the panel sits at a band
 	 * level, so a reader of /sys sees 20/40/70/100, not what is wanted. The
 	 * settings slider follows this file instead, so it does not snap to a band. */
-	const char *runtime = getenv("XDG_RUNTIME_DIR");
-	if (runtime) {
-		char p[256], tmp[260], text[8];
-		snprintf(p, sizeof(p), "%s/ztmetro.brightness", runtime);
-		snprintf(tmp, sizeof(tmp), "%s.new", p);
-		int n = snprintf(text, sizeof(text), "%d\n", percent);
-		int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-		if (fd >= 0) {
-			if (write(fd, text, n) == n) {
-				close(fd);
-				if (rename(tmp, p) != 0) { unlink(tmp); }
-			} else {
-				close(fd);
-				unlink(tmp);
-			}
-		}
-	}
+	brightness_publish(percent);
 	if (bl.mode == BL_S9) {
 		if (bl_band(percent) > bl.hw) {
 			bl_request(percent);	/* a higher band: only the panel can brighten */
