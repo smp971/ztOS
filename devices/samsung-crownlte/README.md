@@ -27,6 +27,7 @@ Status updated **6 December 2026**.
 |---|---|---|
 | Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed with the matched hardware kit. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
+| Brightness | Software dimming confirmed | Settings → Display adjusts the composited image even with the bootloader framebuffer. OLED panel brightness control still requires native panel support. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |
 | USB administration | Partial | CDC-NCM network/DHCP, SSH and USB serial console work. NCM traffic stalled during the call session; serial remained usable and rebinding the gadget restored the link. |
 | Internal storage | Works | Read-only base image with a separate 32 GiB ext4 writable overlay inside Android USERDATA; persistence tested. Settings has a storage page. |
@@ -47,9 +48,9 @@ Status updated **6 December 2026**.
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
 | microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks, reader restart and mounting after a full reboot passed. About 3.1 MB/s in the accepted legacy PIO mode; other filesystems remain separate tests. |
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
-| Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. The saved tree identifies the S5K5F1 iris sensor, but the live camera pipeline is absent; see [IRIS.md](IRIS.md). |
+| Cameras / iris / GNSS | Experimental / unvalidated | An opt-in [primary rear RAW capture driver](../../camera/README.md#note9-primary-rear-camera) is under test. Other cameras, iris authentication and GNSS are unvalidated. See [IRIS.md](IRIS.md). |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
-| Suspend / RTC | Screen-off accepted; suspend not ready | Matched Crown RTC loaded and two awake alarms delivered. Only s2idle is exposed, with no CPU-idle driver selected; automatic suspend remains disabled. See [SLEEP.md](SLEEP.md). |
+| Suspend / RTC | Screen-off and awake alarms accepted | The experimental backend entered AP sleep but woke before the RTC alarm. Automatic suspend stays disabled. See [SLEEP.md](SLEEP.md). |
 | Internal Android dual boot | Prototype under test | Default ztOS boot, dynamic Samsung tree capture and a visible menu passed. The fixed 26 MHz timer and panel update are confirmed; physical selection and internal Android boot remain unaccepted. |
 
 ## Voice calls

@@ -43,6 +43,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_data/i2c-gpio.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
@@ -65,7 +66,8 @@ module_param(iris_allowed, bool, 0644);
 
 enum { PB03, PB02, PMIC_N };
 
-#define BUS_PB03	99
+/* Crown reserves 95–99 for its existing peripherals, including S Pen. */
+#define BUS_PB03	110
 #define BUS_PB02	100
 #define BUS_SENSOR	101
 #define BUS_ACT		102
@@ -129,7 +131,8 @@ struct step {
 };
 
 enum { M_NONE, M_RESET_LOW, M_RESET_HIGH, M_BUS_ON, M_BUS_OFF, M_CLK_ON, M_CLK_OFF, M_IRIS_EN, M_IRIS_DIS,
-	M_MPS_D_ON, M_MPS_A_ON, M_MPS_IO_ON, M_MPS_D_OFF, M_MPS_A_OFF, M_MPS_IO_OFF };
+	M_MPS_D_ON, M_MPS_A_ON, M_MPS_IO_ON, M_MPS_D_OFF, M_MPS_A_OFF, M_MPS_IO_OFF,
+	M_OIS_RESET_LOW, M_OIS_RESET_HIGH };
 
 #define R(r, o, d) { .rail = &(r), .on = (o), .us = (d) }
 #define M(m, d) { .marker = (m), .us = (d) }
@@ -145,6 +148,20 @@ static const struct step rear_off[] = {
 	M(M_CLK_OFF, 0), M(M_RESET_LOW, 10), M(M_BUS_OFF, 0), R(ois_2v8, 0, 0), R(vm_2v8, 0, 0),
 	R(ois_1v8, 0, 0), R(ret_1v0, 0, 100), R(io_1v8, 0, 10),
 };
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+/* Note9 stock module-2l3 normal sequence, power_seq_id = 1. */
+static const struct step crown_rear_on[] = {
+	M(M_RESET_LOW, 0), R(ret_1v0, 1, 1), R(a_2v95, 1, 0), R(a_2v15, 1, 1), R(d_1v0, 1, 1),
+	R(af_com, 1, 1), R(io_1v8, 1, 1), R(q_1v1, 1, 1000), R(ois_1v8, 1, 100), R(vm_2v8, 1, 0),
+	R(ois_2v8, 1, 1000), M(M_BUS_ON, 0), M(M_CLK_ON, 1500), M(M_RESET_HIGH, 2500),
+	M(M_OIS_RESET_HIGH, 10000),
+};
+static const struct step crown_rear_off[] = {
+	R(af_com, 0, 10), R(q_1v1, 0, 1), R(d_1v0, 0, 10), R(a_2v95, 0, 0), R(a_2v15, 0, 0),
+	M(M_CLK_OFF, 0), M(M_RESET_LOW, 10), M(M_OIS_RESET_LOW, 0), M(M_BUS_OFF, 0),
+	R(ois_2v8, 0, 0), R(vm_2v8, 0, 0), R(ois_1v8, 0, 0), R(ret_1v0, 0, 100), R(io_1v8, 0, 10),
+};
+#endif
 /* module-3h1.c; star defines USE_BUCK2_REGULATOR_CONTROL. VDDD goes to 1.05 V
  * directly: stock's non-factory path has only that one voltage step. */
 static const struct step front_on[] = {
@@ -164,6 +181,9 @@ static const struct step iris_off[] = {
 	M(M_CLK_OFF, 200), M(M_RESET_LOW, 0), M(M_BUS_OFF, 0), M(M_MPS_D_OFF, 0), M(M_MPS_A_OFF, 0),
 	M(M_MPS_IO_OFF, 0), M(M_IRIS_DIS, 0),
 };
+
+#undef R
+#undef M
 
 #define MPS_L39	0x70	/* VDDD_1.05V_IRIS */
 #define MPS_L40	0x71	/* VDDA_2.8V_IRIS */
@@ -199,7 +219,7 @@ static struct i2c_client *pmic[PMIC_N];
 static struct i2c_gpio_platform_data i2c_100k = { .udelay = 5 };
 
 static struct gpiod_lookup_table pb03_gpios = {
-	.dev_id = "i2c-gpio.99",
+	.dev_id = "i2c-gpio." __stringify(BUS_PB03),
 	.table = {
 		GPIO_LOOKUP_IDX("gpm1", 0, NULL, 0, GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN),
 		GPIO_LOOKUP_IDX("gpm0", 0, NULL, 1, GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN),
@@ -224,7 +244,7 @@ static struct {
 #define sensor_gpios sensor_tbl.t
 #define sensor_lookup sensor_tbl.e
 static struct i2c_client *sensor;
-static struct gpio_desc *reset_gpio, *iris_en_gpio;
+static struct gpio_desc *reset_gpio, *iris_en_gpio, *ois_reset_gpio;
 static u32 saved_pud;
 
 static void note(const char *fmt, ...)
@@ -257,15 +277,23 @@ static int pmic_buses(void)
 			continue;
 		gpiod_add_lookup_table(b[i].t);
 		pd = platform_device_register_data(NULL, "i2c-gpio", b[i].bus, &i2c_100k, sizeof(i2c_100k));
-		if (IS_ERR(pd))
+		if (IS_ERR(pd)) {
+			gpiod_remove_lookup_table(b[i].t);
 			return PTR_ERR(pd);
+		}
 		ad = i2c_get_adapter(b[i].bus);
-		if (!ad)
+		if (!ad) {
+			platform_device_unregister(pd);
+			gpiod_remove_lookup_table(b[i].t);
 			return -ENODEV;
+		}
 		c = i2c_new_dummy_device(ad, b[i].addr);
 		i2c_put_adapter(ad);
-		if (IS_ERR(c))
+		if (IS_ERR(c)) {
+			platform_device_unregister(pd);
+			gpiod_remove_lookup_table(b[i].t);
 			return PTR_ERR(c);
+		}
 		pmic[b[i].id] = c;
 	}
 	return 0;
@@ -418,6 +446,7 @@ static struct gpiod_lookup_table ctl_gpios = {
 		GPIO_LOOKUP("gpg2", 6, "reset-rear", GPIO_ACTIVE_HIGH),
 		GPIO_LOOKUP("gpg2", 5, "reset-front", GPIO_ACTIVE_HIGH),
 		GPIO_LOOKUP("gpg2", 3, "reset-iris", GPIO_ACTIVE_HIGH),
+		GPIO_LOOKUP("gpg0", 6, "reset-ois", GPIO_ACTIVE_HIGH),
 		GPIO_LOOKUP("gpg0", 7, "iris-en", GPIO_ACTIVE_HIGH),
 		{ }
 	},
@@ -432,6 +461,10 @@ static int do_marker(const struct camera *c, int m)
 		return 0;
 	case M_RESET_HIGH:
 		gpiod_set_value_cansleep(reset_gpio, 1);
+		return 0;
+	case M_OIS_RESET_LOW:
+	case M_OIS_RESET_HIGH:
+		gpiod_set_value_cansleep(ois_reset_gpio, m == M_OIS_RESET_HIGH);
 		return 0;
 	case M_BUS_ON:
 		return bus_on(c);
@@ -844,6 +877,10 @@ static void act_run(bool move)
 #include "zrn-cam-csis.h"
 #include "zrn-cam-live.h"
 
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+#include "zrn-cam-v4l2.h"
+#endif
+
 static void pmic_dump(void)
 {
 	static const u8 pb03[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
@@ -975,7 +1012,7 @@ static ssize_t run_write(struct file *f, const char __user *ubuf, size_t len, lo
 	}
 	ret = power_on(c, rails);
 	if (!ret && stream)
-		ret = stream_run(st_front, st_frame, st_tp);
+		ret = stream_run(st_front, st_frame, st_tp, false);
 	else if (!ret && !rails)
 		read_id(c);
 	if (!ret && act)
@@ -1041,31 +1078,73 @@ static struct platform_device *ctl_pdev;
 static int __init zrn_cam_init(void)
 {
 	struct dentry *d;
+	int ret;
+	bool use_v4l2 = false;
+
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+	if (rear_v4l2 && !of_machine_is_compatible("samsung,crownlte"))
+		return -ENODEV;
+	use_v4l2 = rear_v4l2;
+#endif
 
 	/* gpiod lookups need a device; nothing is requested until a write */
 	ctl_pdev = platform_device_register_simple("zrn-cam", -1, NULL, 0);
 	if (IS_ERR(ctl_pdev))
 		return PTR_ERR(ctl_pdev);
 	ctl_dev = &ctl_pdev->dev;
-	gpiod_add_lookup_table(&ctl_gpios);
 	peri = ioremap(PERI_PINCTRL, PERI_SIZE);
-	if (!peri)
-		return -ENOMEM;
-	register_reboot_notifier(&reboot_nb);
-	d = debugfs_create_dir("zrn-cam", NULL);
-	debugfs_create_file("run", 0200, d, NULL, &run_fops);
-	debugfs_create_file("result", 0400, d, NULL, &result_fops);
-	debugfs_create_file("frame", 0400, d, NULL, &frame_fops);
+	if (!peri) {
+		ret = -ENOMEM;
+		goto unregister_platform;
+	}
+	gpiod_add_lookup_table(&ctl_gpios);
 	ctl_pdev->dev.coherent_dma_mask = DMA_BIT_MASK(32);
 	ctl_pdev->dev.dma_mask = &ctl_pdev->dev.coherent_dma_mask;
 	stream_ws = wakeup_source_register(NULL, "zrn-cam");
-	if (misc_register(&live_misc))
-		pr_warn("zrn-cam: no /dev/zrn-cam\n");
+	if (!stream_ws) {
+		ret = -ENOMEM;
+		goto unmap_peri;
+	}
+	ret = register_reboot_notifier(&reboot_nb);
+	if (ret)
+		goto unregister_ws;
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+	if (use_v4l2) {
+		ret = cam_v4l2_register(ctl_dev);
+		if (ret)
+			goto unregister_notifier;
+	}
+#endif
+	d = debugfs_create_dir("zrn-cam", NULL);
+	debugfs_create_file("result", 0400, d, NULL, &result_fops);
+	if (!use_v4l2) {
+		debugfs_create_file("run", 0200, d, NULL, &run_fops);
+		debugfs_create_file("frame", 0400, d, NULL, &frame_fops);
+		if (misc_register(&live_misc))
+			pr_warn("zrn-cam: no /dev/zrn-cam\n");
+	}
 	pr_info("zrn-cam: loaded, idle\n");
 	return 0;
+
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+unregister_notifier:
+	unregister_reboot_notifier(&reboot_nb);
+#endif
+unregister_ws:
+	wakeup_source_unregister(stream_ws);
+unmap_peri:
+	gpiod_remove_lookup_table(&ctl_gpios);
+	iounmap(peri);
+unregister_platform:
+	platform_device_unregister(ctl_pdev);
+	return ret;
 }
 module_init(zrn_cam_init);
+#if IS_REACHABLE(CONFIG_VIDEO_DEV)
+MODULE_SOFTDEP("pre: i2c-gpio videodev");
+#else
 MODULE_SOFTDEP("pre: i2c-gpio");
+#endif
 MODULE_IMPORT_NS("DMA_BUF");
-MODULE_DESCRIPTION("Galaxy S9 cameras: power, chip ID, power down");
+MODULE_DESCRIPTION("Exynos9810 raw camera diagnostics and capture");
 MODULE_LICENSE("GPL");

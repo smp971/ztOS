@@ -41,6 +41,12 @@ make -s -j"$(nproc)" -C "$K" O=out-media modules 2>&1 | quiet
 (cd "$ROOT/media/driver" && xxd -i -n mfc_overlay_dtbo mfc-overlay.dtbo > mfc-overlay.dtbo.h)
 make -s -C "$K" O=out-media M="$ROOT/media/driver" modules 2>&1 | quiet
 
+# The optional Crown camera depends on the videodev exports built above.
+if [ "${BUILD_CROWN_CAMERA:-0}" = 1 ]; then
+	grep -Eq '^CONFIG_VIDEO_DEV=[ym]$' "$K/out-media/.config"
+	KBUILD_MODPOST_WARN= make -s -C "$K" O=out-media M="$ROOT/camera/driver" modules
+fi
+
 mkdir -p "$ROOT/media/modules"
 rm -f "$ROOT/media/modules/"*.ko
 M=$K/out-media/drivers/media
@@ -50,4 +56,7 @@ cp "$M/mc/mc.ko" "$M/v4l2-core/videodev.ko" "$M/common/videobuf2/videobuf2-commo
 	"$M/common/videobuf2/videobuf2-dma-contig.ko" "$M/platform/samsung/s5p-mfc/s5p-mfc.ko" \
 	"$ROOT/media/modules/"
 cp "$ROOT/media/driver/zrn-mfc-overlay.ko" "$ROOT/media/modules/"
+if [ "${BUILD_CROWN_CAMERA:-0}" = 1 ]; then
+	cp "$ROOT/camera/driver/zrn-cam.ko" "$ROOT/media/modules/"
+fi
 ls -l "$ROOT/media/modules"

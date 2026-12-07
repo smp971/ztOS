@@ -439,7 +439,7 @@ static int frame_check(void)
 	return bad_f || bad_r ? -EFAULT : 0;
 }
 
-static void poll_stream(unsigned int ms, bool want_frame)
+static bool poll_stream(unsigned int ms, bool want_frame, bool one_shot)
 {
 	u32 fs = 0, fe = 0, fs1 = 0, fe1 = 0, or0 = 0, or1 = 0, dma_or = 0, dfs = 0, dfe = 0, first_err = 0;
 	unsigned int t, stat_hs = 0;
@@ -478,6 +478,8 @@ static void poll_stream(unsigned int ms, bool want_frame)
 		if (armed && !taken && dfe) {
 			dma_stop();
 			taken = true;
+			if (one_shot)
+				break;
 		}
 		if (taken && t > 1 && !(d & BIT(4)) && dfs && fe > fs + 1000)
 			break;
@@ -490,6 +492,7 @@ static void poll_stream(unsigned int ms, bool want_frame)
 	if (want_frame)
 		note("DMA: src or 0x%08x, start %u end %u, err code 0x%x, act 0x%x; armed %d taken %d",
 		     dma_or, dfs, dfe, readl(csis_vc + CMN_ERR), readl(csis_vc + VC_ACT), armed, taken);
+	return taken && !(dma_or & (BIT(12) | 0x00f00000));
 }
 
 static void cis_status(const char *when)
@@ -502,10 +505,11 @@ static void cis_status(const char *when)
 	note("%s: sensor mode_select %u frame_count %u frame_length 0x%02x%02x", when, mode, fc, b[0], b[1]);
 }
 
-static int stream_run(bool front, bool want_frame, bool pattern)
+static int stream_run(bool front, bool want_frame, bool pattern, bool one_shot)
 {
 	u32 ver;
 	int ret;
+	bool captured = false;
 
 	ret = csis_map(front ? &path_front : &path_rear);
 	if (ret)
@@ -563,7 +567,8 @@ static int stream_run(bool front, bool want_frame, bool pattern)
 	cis_write8(0x0104, 0);
 	if (ret)
 		note("stream on: %d", ret);
-	poll_stream(want_frame ? 1500 : 5000, want_frame);
+	if (!ret)
+		captured = poll_stream(want_frame ? 1500 : 5000, want_frame, one_shot);
 	cis_status("after");
 
 	dma_stop();
@@ -571,7 +576,9 @@ static int stream_run(bool front, bool want_frame, bool pattern)
 	msleep(50);
 	csis_off();
 	__pm_relax(stream_ws);
-	if (want_frame) {
+	if (!ret && one_shot && !captured)
+		ret = -EIO;
+	if (!ret && want_frame) {
 		dma_rmb();
 		ret = frame_check();
 	}
