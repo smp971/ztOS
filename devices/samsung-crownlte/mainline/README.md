@@ -34,3 +34,39 @@ old boot log in `/sys/fs/pstore` or `/var/lib/systemd/pstore` when ztOS returns.
 A framebuffer device in the new kernel proves that Linux accepted its geometry.
 Visible text also requires the panel controller to keep scanning that buffer
 across the warm handoff.
+
+## Peripheral probe
+
+This separate image loads the Note9 UFS controller, USB device controller
+and Y771 touchscreen in sequence. It uses the same framebuffer and reboot
+path as the minimal probe and carries its own initramfs. The UFS check sets
+the discovered UFS disks and their partitions read-only before reading the
+GPT signature and the F2FS magic on the verified `USERDATA` partition.
+The USB check exposes a CDC ACM serial endpoint for status messages. The
+touchscreen check waits for evdev events while the test screen is visible.
+
+The first SM-N960F peripheral test on 7 December 2026 detected a
+127,943,049,216-byte UFS LUN and read the primary GPT and the F2FS signature
+without mounting a partition. The USB controller appeared, but gadget bind
+failed because the ACM function was absent from the configuration. The
+touchscreen test stopped before an input result. ztOS was available again
+after the test.
+
+The follow-up build corrects the ACM function link and carries the proven
+Exynos AutoV9 HSI2C timing and IRQ polling fallback from the working ztOS
+kernel. Those USB and touch changes still need a device test.
+
+Use the [pinned S9+ driver sources](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/tree/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3),
+the same upstream Linux version, `patch`, `depmod`, and an ARM64 static BusyBox
+with `modprobe`, `blockdev`, `timeout` and the standard shell applets.
+
+```sh
+bash devices/samsung-crownlte/mainline/build-peripherals.sh \
+  /path/to/linux-7.4-rc6 /path/to/peripheral-build /path/to/s9plus /path/to/busybox
+```
+
+Pass the resulting `Image`, `exynos9810-crownlte-peripherals.dtb` and
+`peripherals.cpio.gz` to `kexec` with `--dtb` and `--initrd`. Use the
+verified Crown exit ramfs for the handoff. The probe reports `CROWN_PERIPHERALS`
+in pstore and returns through the normal reboot mode. Keep the USB cable
+connected and tap the screen when the touch prompt appears.

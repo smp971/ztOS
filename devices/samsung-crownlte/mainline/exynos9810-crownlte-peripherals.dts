@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/* Exynos 9810 clock and peripheral wiring from the Galaxy S9+ port,
+ * with the Note9 Y771 panel and memory map.
+ */
+#include "exynos9810-crownlte.dts"
+
+/ {
+	/* Only the clock paths for HSI2C and USB are opened by the probe. */
+	clock-gates {
+		compatible = "s9p,clock-gates";
+		s9p,gate-registers = <0x10402018 0x14202014 0x1a2420bc 0x1a242028
+				     0x104020dc 0x104020e0 0x142020a8 0x142020ac
+				     0x1a242064 0x1100206c 0x11002008>;
+		s9p,pll-enable = <0x1a240220>;
+		s9p,set-registers = <0x1041101c 0x4>, <0x14212030 0x4>,
+				    <0x104b00c4 0>, <0x143600c4 0>;
+		s9p,or-registers = <0x14060704 1>, <0x104b00c8 2>, <0x143600c8 2>;
+	};
+
+	i2c_clock: clock-hsi2c {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+	};
+
+	ufs_clock: clock-ufs {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <166500000>;
+	};
+
+	ufs_vcc: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpd0 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	touch_io: regulator-touch-io {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp_io";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	touch_avdd: regulator-touch-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp_avdd";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+};
+
+&pinctrl_alive {
+	touch_irq: touch-irq-pins {
+		samsung,pins = "gpa1-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+	};
+};
+
+&pinctrl_fsys0 {
+	ufs_pins: ufs-pins {
+		samsung,pins = "gpf0-0", "gpf0-1";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+};
+
+&pinctrl_peric0 {
+	touch_i2c_pins: touch-i2c-pins {
+		samsung,pins = "gpp1-4", "gpp1-5";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+	};
+};
+
+&pinctrl_cmgp {
+	muic_i2c_pins: muic-i2c-pins {
+		samsung,pins = "gpm14-0", "gpm15-0";
+		samsung,pin-function = <2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+	};
+};
+
+&soc {
+	fsys0_syscon: syscon@11010000 {
+		compatible = "samsung,exynos9810-fsys0-sysreg", "syscon";
+		reg = <0x11010000 0x1000>;
+	};
+
+	ufs@11120000 {
+		compatible = "samsung,exynos9810-ufs";
+		reg = <0x11120000 0x200>, <0x11121100 0x200>, <0x11110000 0x8000>,
+		      <0x11130000 0x300>, <0x11124000 0x800>;
+		reg-names = "hci", "vs_hci", "unipro", "ufsp", "pma";
+		interrupts = <GIC_SPI 242 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ufs_pins>;
+		vcc-supply = <&ufs_vcc>;
+		clocks = <&ufs_clock>, <&ufs_clock>;
+		clock-names = "GATE_UFS_EMBD", "UFS_EMBD";
+		freq-table-hz = <0 0>, <0 0>;
+		samsung,pmu-syscon = <&pmu_system_controller 0x724>;
+		samsung,sysreg = <&fsys0_syscon 0x700 0x300 0x300>;
+		hw-rev = <5>;
+		samsung,pmd-attr-lane = /bits/ 8 <2>;
+		samsung,pmd-attr-gear = /bits/ 8 <3>;
+		dma-coherent;
+	};
+
+	usb2_phy: phy@11100000 {
+		compatible = "samsung,exynos9810-usbdrd-phy";
+		reg = <0x11100000 0x200>;
+		clocks = <&oscclk>, <&i2c_clock>;
+		clock-names = "ref", "phy";
+		samsung,pmu-syscon = <&pmu_system_controller>;
+		#phy-cells = <1>;
+	};
+
+	usb@10c00000 {
+		compatible = "snps,dwc3";
+		reg = <0x10c00000 0x10000>;
+		interrupts = <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH>;
+		phys = <&usb2_phy 0>;
+		phy-names = "usb2-phy";
+		dr_mode = "peripheral";
+		maximum-speed = "high-speed";
+		snps,dis_u2_susphy_quirk;
+		snps,dis_u3_susphy_quirk;
+		snps,dis-u2-freeclk-exists-quirk;
+		snps,quirk-frame-length-adjustment = <0x20>;
+	};
+
+	i2c@104b0000 {
+		compatible = "samsung,exynosautov9-hsi2c";
+		reg = <0x104b0000 0x1000>;
+		interrupts = <GIC_SPI 404 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clocks = <&i2c_clock>, <&i2c_clock>;
+		clock-names = "hsi2c", "hsi2c_pclk";
+		clock-frequency = <370000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_i2c_pins>;
+
+		touchscreen@48 {
+			compatible = "samsung,s6sy771";
+			reg = <0x48>;
+			interrupt-parent = <&gpa1>;
+			interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&touch_irq>;
+			vdd-supply = <&touch_io>;
+			avdd-supply = <&touch_avdd>;
+			touchscreen-size-x = <4096>;
+			touchscreen-size-y = <4096>;
+		};
+	};
+
+	i2c@14360000 {
+		compatible = "samsung,exynosautov9-hsi2c";
+		reg = <0x14360000 0x1000>;
+		interrupts = <GIC_SPI 6 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		clocks = <&i2c_clock>, <&i2c_clock>;
+		clock-names = "hsi2c", "hsi2c_pclk";
+		clock-frequency = <370000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&muic_i2c_pins>;
+
+		muic@25 {
+			compatible = "samsung,s9p-max77705-muic";
+			reg = <0x25>;
+		};
+	};
+
+	watchdog@10060000 {
+		compatible = "samsung,exynos7-wdt";
+		reg = <0x10060000 0x100>;
+		interrupts = <GIC_SPI 465 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&oscclk>;
+		clock-names = "watchdog";
+		samsung,syscon-phandle = <&pmu_system_controller>;
+		timeout-sec = <70>;
+	};
+};

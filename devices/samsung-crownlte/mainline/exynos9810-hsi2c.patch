@@ -1,0 +1,40 @@
+--- a/drivers/i2c/busses/i2c-exynos5.c
++++ b/drivers/i2c/busses/i2c-exynos5.c
+@@ -320,3 +320,8 @@
+-	if (i2c->variant->hw == I2C_TYPE_EXYNOSAUTOV9) {
+-		div = ((clkin / (16 * i2c->op_clock)) - 1);
+-		i2c_timing_s3 = div << 16;
++	if (i2c->variant->hw == I2C_TYPE_EXYNOSAUTOV9) { /* S9P_I2C_TIMING */
++		unsigned int mhz = clkin / 1000000, n, s1, s2, s3;
++		void __iomem *r1 = i2c->regs + (hs_timings ? HSI2C_TIMING_HS1 : HSI2C_TIMING_FS1);
++		void __iomem *r2 = i2c->regs + (hs_timings ? HSI2C_TIMING_HS2 : HSI2C_TIMING_FS2);
++		void __iomem *r3 = i2c->regs + (hs_timings ? HSI2C_TIMING_HS3 : HSI2C_TIMING_FS3);
++
++		/* vendor: div = ipclk / (op * 15), shapes from ipclk in MHz */
++		div = (clkin / (op_clk * 15)) & 0xff;
+@@ -324 +329 @@
+-			writel(i2c_timing_s3, i2c->regs + HSI2C_TIMING_HS3);
++			n = (7 * mhz) / ((div + 1) * 100);
+@@ -326,2 +331,13 @@
+-			writel(i2c_timing_s3, i2c->regs + HSI2C_TIMING_FS3);
+-
++			n = (9 * mhz) / ((div + 1) * 10);
++		if (n > 7)
++			n = 7;
++		s2 = ((0xffffffffu >> n) << n) & 0xff;		/* TSCL_H */
++		n = n ? n - 1 : 0;
++		s1 = ((0xffffffffu >> n) << n) & 0xff;		/* TSTART_HD */
++		s3 = (readl(r3) & ~0x00ff0000) | (div << 16);
++		writel(s3, r3);
++		writel((readl(r2) & ~0xff) | s2, r2);
++		writel((readl(r1) & ~0x00ff0000) | (s1 << 16), r1);
++		dev_info(i2c->dev, "S9P timing %s: ipclk=%u op=%u div=%u -> scl=%u Hz, t1=%08x t2=%08x t3=%08x\n",
++			 hs_timings ? "HS" : "FS", clkin, op_clk, div,
++			 clkin / ((div + 1) * 16), readl(r1), readl(r2), readl(r3));
+@@ -810,0 +827,6 @@
++	if (!time_left && !i2c->atomic &&
++	    i2c->variant->hw == I2C_TYPE_EXYNOSAUTOV9 &&
++	    exynos5_i2c_poll_irqs_timeout(i2c, msecs_to_jiffies(20))) {
++		dev_warn_once(i2c->dev, "transfer completed without IRQ, polled\n");
++		time_left = 1;
++	}
