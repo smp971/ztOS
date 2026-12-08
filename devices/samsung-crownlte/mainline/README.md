@@ -66,10 +66,16 @@ addresses as the installed kernel. The last status was `Waiting for touch
 input device`. The log did not record an LDO power cycle or a registered input
 device before ztOS returned.
 
-The next diagnostic build checks that the I²C client exists before attempting
-power recovery, validates the firmware's ring indices, and logs progress
-through the first mailbox transaction. It allows 36 seconds for the input
-device to register. Touch events still need verification on the phone.
+The fourth run confirmed the Y771 I²C client at `0-0048`. The last kernel
+marker followed the write that signals the first ACPM request. The log did not
+record an ACPM reply, an LDO power cycle or a registered touchscreen. ztOS
+returned after the test.
+
+The next diagnostic build reads the LDO35 register first, then attempts power
+recovery if that read succeeds. It polls the shared SRAM reply queue directly
+and validates the firmware's ring indices. The probe allows 36 seconds for
+the input device to register. The ACPM reply and touch events still need
+verification on the phone.
 
 Use the [pinned S9+ driver sources](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/tree/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3),
 the same upstream Linux version, `patch`, `depmod`, and an ARM64 static BusyBox

@@ -1,26 +1,28 @@
 --- a/s9p-acpm.c
 +++ b/s9p-acpm.c
-@@ -144 +144 @@
+@@ -36 +35,0 @@
+-#define INTSR1			0x28
+@@ -144 +143 @@
 -static void s9p_consume_rx(u32 want_seq, u32 *out, bool *found)
 +static int s9p_consume_rx(u32 want_seq, u32 *out, bool *found)
-@@ -148,0 +149,6 @@
+@@ -148,0 +148,6 @@
 +
 +	if (front >= mfd_ch.q_len || rear >= mfd_ch.q_len) {
 +		pr_err_ratelimited("s9p-acpm: invalid MFD reply ring indices (front=%u, rear=%u)\n",
 +				   front, rear);
 +		return -EIO;
 +	}
-@@ -161,0 +168 @@
+@@ -161,0 +167 @@
 +	pr_info_once("s9p-acpm: acknowledging MFD mailbox\n");
-@@ -162,0 +170,2 @@
+@@ -162,0 +169,2 @@
 +	pr_info_once("s9p-acpm: MFD mailbox acknowledge issued\n");
 +	return 0;
-@@ -170,0 +180,4 @@
+@@ -170,0 +179,4 @@
 +	if (front >= mfd_ch.q_len) {
 +		pr_err_ratelimited("s9p-acpm: invalid MFD request ring front index (%u)\n", front);
 +		return -EIO;
 +	}
-@@ -172 +185,8 @@
+@@ -172 +184,8 @@
 -	while (nxt == (rear = sram_read(mfd_ch.tx_rear))) {
 +	for (;;) {
 +		rear = sram_read(mfd_ch.tx_rear);
@@ -30,23 +32,45 @@
 +		}
 +		if (nxt != rear)
 +			break;
-@@ -184,0 +205 @@
+@@ -184,0 +204 @@
 +	pr_info_once("s9p-acpm: signaling first MFD request\n");
-@@ -185,0 +207 @@
+@@ -185,0 +206 @@
 +	pr_info_once("s9p-acpm: first MFD request signal issued\n");
-@@ -195,0 +218 @@
+@@ -193,0 +215,2 @@
++	/* This polling client can detect replies directly in shared SRAM. */
++	pr_info_once("s9p-acpm: waiting for first MFD reply in SRAM\n");
+@@ -195,7 +218,3 @@
+-		bool pending = readl_relaxed(mbox + INTSR1) & (1 << mfd_ch.id);
+-
+-		/* a reply that landed between a previous ring read and the
+-		 * interrupt acknowledge has no interrupt left: look at the
+-		 * ring itself as well */
+-		if (!pending &&
+-		    sram_read(mfd_ch.rx_rear) == sram_read(mfd_ch.rx_front)) {
 +		int ret;
-@@ -205 +228,3 @@
++
++		if (sram_read(mfd_ch.rx_rear) == sram_read(mfd_ch.rx_front)) {
+@@ -205,2 +224,5 @@
 -		s9p_consume_rx(want_seq, out, &found);
+-		if (found)
 +		ret = s9p_consume_rx(want_seq, out, &found);
 +		if (ret)
 +			return ret;
-@@ -230 +255,3 @@
++		if (found) {
++			pr_info_once("s9p-acpm: received first MFD reply\n");
+@@ -207,0 +230 @@
++		}
+@@ -230 +253,3 @@
 -		s9p_consume_rx(0, NULL, &stale);
 +		ret = s9p_consume_rx(0, NULL, &stale);
 +		if (ret)
 +			break;
-@@ -350,0 +378 @@
-+		pr_info_once("s9p-acpm: starting Y771 power cycle\n");
-@@ -352,0 +381 @@
-+			pr_warn_ratelimited("s9p-acpm: touch power cycle failed (%d)\n", ret);
+@@ -307,0 +333,6 @@
++	pr_info_once("s9p-acpm: reading touch LDO35 before power cycle\n");
++	ret = s9p_acpm_pmic_read(S2MPS18_L35CTRL, &v);
++	if (ret)
++		return ret;
++
++	pr_info_once("s9p-acpm: starting Y771 power cycle (L35=%02x)\n", v);
+@@ -352,0 +384 @@
++			pr_warn_ratelimited("s9p-acpm: touch power recovery failed (%d)\n", ret);
