@@ -1,0 +1,52 @@
+--- a/s9p-acpm.c
++++ b/s9p-acpm.c
+@@ -144 +144 @@
+-static void s9p_consume_rx(u32 want_seq, u32 *out, bool *found)
++static int s9p_consume_rx(u32 want_seq, u32 *out, bool *found)
+@@ -148,0 +149,6 @@
++
++	if (front >= mfd_ch.q_len || rear >= mfd_ch.q_len) {
++		pr_err_ratelimited("s9p-acpm: invalid MFD reply ring indices (front=%u, rear=%u)\n",
++				   front, rear);
++		return -EIO;
++	}
+@@ -161,0 +168 @@
++	pr_info_once("s9p-acpm: acknowledging MFD mailbox\n");
+@@ -162,0 +170,2 @@
++	pr_info_once("s9p-acpm: MFD mailbox acknowledge issued\n");
++	return 0;
+@@ -170,0 +180,4 @@
++	if (front >= mfd_ch.q_len) {
++		pr_err_ratelimited("s9p-acpm: invalid MFD request ring front index (%u)\n", front);
++		return -EIO;
++	}
+@@ -172 +185,8 @@
+-	while (nxt == (rear = sram_read(mfd_ch.tx_rear))) {
++	for (;;) {
++		rear = sram_read(mfd_ch.tx_rear);
++		if (rear >= mfd_ch.q_len) {
++			pr_err_ratelimited("s9p-acpm: invalid MFD request ring rear index (%u)\n", rear);
++			return -EIO;
++		}
++		if (nxt != rear)
++			break;
+@@ -184,0 +205 @@
++	pr_info_once("s9p-acpm: signaling first MFD request\n");
+@@ -185,0 +207 @@
++	pr_info_once("s9p-acpm: first MFD request signal issued\n");
+@@ -195,0 +218 @@
++		int ret;
+@@ -205 +228,3 @@
+-		s9p_consume_rx(want_seq, out, &found);
++		ret = s9p_consume_rx(want_seq, out, &found);
++		if (ret)
++			return ret;
+@@ -230 +255,3 @@
+-		s9p_consume_rx(0, NULL, &stale);
++		ret = s9p_consume_rx(0, NULL, &stale);
++		if (ret)
++			break;
+@@ -350,0 +378 @@
++		pr_info_once("s9p-acpm: starting Y771 power cycle\n");
+@@ -352,0 +381 @@
++			pr_warn_ratelimited("s9p-acpm: touch power cycle failed (%d)\n", ret);

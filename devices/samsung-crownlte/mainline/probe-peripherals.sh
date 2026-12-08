@@ -73,6 +73,18 @@ probe_touch() {
     report 'Loading Y771 touch driver'
     modprobe s6sy761 || return 1
     report 'Y771 touch driver loaded'
+    touch_client=
+    for client in /sys/bus/i2c/devices/*-0048; do
+        [ -d "$client" ] || continue
+        case "$(readlink -f "$client")" in
+            */104b0000.i2c/*) touch_client=${client##*/}; break ;;
+        esac
+    done
+    if [ -z "$touch_client" ]; then
+        report 'Y771 I2C client missing on 104b0000.i2c'
+        return 1
+    fi
+    report "Y771 I2C client: $touch_client"
     ticks=0
     while [ "$ticks" -lt 36 ]; do
         [ -z "$watchdog" ] || printf . >&9
@@ -108,6 +120,7 @@ fi
 
 report 'Checking UFS'
 probe_ufs || report 'UFS probe failed'
+dmesg -n 7
 report 'Checking I2C and USB'
 if modprobe s9p_clkgate && modprobe i2c_exynos5; then
     probe_usb || report 'USB probe failed'
@@ -122,7 +135,6 @@ if modprobe s9p_clkgate && modprobe i2c_exynos5; then
             tail -n +1 -f /run/peripheral-status 9>&- 2>/dev/null >/dev/ttyGS0 &
         fi
     fi
-    dmesg -n 7
     report 'Checking touch'
     probe_touch || report 'Touch probe failed'
 else

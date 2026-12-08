@@ -60,10 +60,16 @@ touchscreen power recovery. The phone returned to ztOS. The installed kernel
 also recorded a timeout on its first Y771 probe and subsequently registered the
 touchscreen after retrying.
 
-For further touch tests the probe now records the recovery driver's kernel
-messages, allows 36 seconds for the input device to register, and streams USB
-status in a separate process. Touch events and USB serial message delivery
-still need device verification.
+A subsequent run on 8 December verified status message delivery over `COM16`
+using the separate USB logger. ACPM found MFD channel 2 with the same ring
+addresses as the installed kernel. The last status was `Waiting for touch
+input device`. The log did not record an LDO power cycle or a registered input
+device before ztOS returned.
+
+The next diagnostic build checks that the I²C client exists before attempting
+power recovery, validates the firmware's ring indices, and logs progress
+through the first mailbox transaction. It allows 36 seconds for the input
+device to register. Touch events still need verification on the phone.
 
 Use the [pinned S9+ driver sources](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/tree/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3),
 the same upstream Linux version, `patch`, `depmod`, and an ARM64 static BusyBox

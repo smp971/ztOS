@@ -26,6 +26,7 @@ install -m644 "$port/src/ufs/"{ufs-exynos9810.c,ufs-cal-9810.c,ufs-cal-9810.h} "
 install -m644 "$port/src/soc/"{s9p-clkgate.c,s9p-max77705-muic.c,s9p-acpm.c,s9p-acpm.h} "$mod"
 install -m644 "$port/src/usb/phy-exynos9810-usbdrd.c" "$mod"
 sed -i 's/\r$//' "$mod/"*.[ch]
+patch --batch -d "$mod" -p1 < "$here/exynos9810-acpm-probe.patch"
 sed -i '/#include <linux\/init.h>/a #include <linux/module.h>' "$mod/s9p-clkgate.c"
 printf '\nMODULE_DESCRIPTION("Exynos 9810 peripheral clock setup");\nMODULE_LICENSE("GPL");\n' >> "$mod/s9p-clkgate.c"
 sed -i '/of_device_is_compatible(dev->of_node, "samsung,s6sy761")/c\	       (of_device_is_compatible(dev->of_node, "samsung,s6sy761") ||\n\t        of_device_is_compatible(dev->of_node, "samsung,s6sy771"));' "$mod/s9p-acpm.c"
