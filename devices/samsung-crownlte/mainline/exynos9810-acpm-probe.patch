@@ -65,12 +65,19 @@
 +		ret = s9p_consume_rx(0, NULL, &stale);
 +		if (ret)
 +			break;
-@@ -307,0 +333,6 @@
+@@ -307,0 +333,7 @@
 +	pr_info_once("s9p-acpm: reading touch LDO35 before power cycle\n");
 +	ret = s9p_acpm_pmic_read(S2MPS18_L35CTRL, &v);
 +	if (ret)
 +		return ret;
 +
 +	pr_info_once("s9p-acpm: starting Y771 power cycle (L35=%02x)\n", v);
-@@ -352,0 +384 @@
++	pr_info_once("s9p-acpm: disabling touch L35\n");
+@@ -310,0 +343 @@
++	pr_info_once("s9p-acpm: disabling touch L43\n");
+@@ -314,0 +348 @@
++	pr_info_once("s9p-acpm: enabling touch L35\n");
+@@ -317,0 +352 @@
++	pr_info_once("s9p-acpm: enabling touch L43\n");
+@@ -352,0 +388 @@
 +			pr_warn_ratelimited("s9p-acpm: touch power recovery failed (%d)\n", ret);

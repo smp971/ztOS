@@ -65,15 +65,16 @@ obj-m += crown-ufs.o s9p-clkgate.o s9p-max77705-muic.o s9p-acpm.o phy-exynos9810
 crown-ufs-y := ufs-exynos9810.o ufs-cal-9810.o
 EOF
 
-sed -E '/# CONFIG_(BLOCK|MODULES|USB_SUPPORT|WATCHDOG) is not set/d' "$here/probe.config" > "$out/peripherals.config"
+sed -E '/# CONFIG_(BLOCK|MODULES|NET|USB_SUPPORT|WATCHDOG) is not set/d' "$here/probe.config" > "$out/peripherals.config"
 cat "$here/peripherals.config" >> "$out/peripherals.config"
 make -s -C "$src" O="$out" KCONFIG_ALLCONFIG="$out/peripherals.config" allnoconfig
 "$src/scripts/config" --file "$out/.config" --set-str LOCALVERSION -crownlte-peripherals
 make -s -C "$src" O="$out" olddefconfig
 for setting in BINFMT_SCRIPT=y RD_GZIP=y MODULES=y BLOCK=y EFI_PARTITION=y \
     SCSI_UFS_VARIABLE_SG_ENTRY_SIZE=y SCSI_UFSHCD_PLATFORM=y USB_DWC3=m \
-    USB_DWC3_GADGET=y USB_CONFIGFS_ACM=y INPUT_EVDEV=y TOUCHSCREEN_S6SY761=m \
-    I2C_EXYNOS5=m S3C2410_WATCHDOG=y; do
+    USB_DWC3_GADGET=y USB_CONFIGFS_ACM=y USB_CONFIGFS_NCM=y INPUT_EVDEV=y \
+    TOUCHSCREEN_S6SY761=m I2C_EXYNOS5=m I2C_CHARDEV=y NETDEVICES=y PACKET=y INET=y \
+    S3C2410_WATCHDOG=y; do
     grep -qx "CONFIG_$setting" "$out/.config" || { echo "Missing CONFIG_$setting" >&2; exit 1; }
 done
 

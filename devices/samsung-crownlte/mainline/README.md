@@ -71,15 +71,28 @@ marker followed the write that signals the first ACPM request. The log did not
 record an ACPM reply, an LDO power cycle or a registered touchscreen. ztOS
 returned after the test.
 
-The next diagnostic build reads the LDO35 register first, then attempts power
-recovery if that read succeeds. It polls the shared SRAM reply queue directly
-and validates the firmware's ring indices. The probe allows 36 seconds for
-the input device to register. The ACPM reply and touch events still need
-verification on the phone.
+The automated fifth run received an ACPM reply from shared SRAM and read
+LDO35 as `0xec`. With per-rail logging enabled, the subsequent run stopped
+after `disabling touch L35`, before the log could confirm that operation or
+reach LDO43. The probe allows 36 seconds for the input device to register.
+
+The extended probe reads the MAX77705 cell voltage and exposes CDC NCM next
+to the USB serial port. A DHCP server for the direct USB link leases
+`172.16.43.2/24` to the host. A reply to a host ping at `172.16.43.1` verifies
+traffic in both directions. The read-only voltage check and the network check
+run before the touchscreen power cycle. Pass `crown_touch=off` on the test
+kernel command line to repeat the USB and battery checks alone.
+
+The probe read 4.303 V and 4.315 V on the SM-N960F, compared with 4.295 V
+from ztOS before the tests. The first NCM run created `usb0`, but its DHCP
+server hit `ENOPROTOOPT` because `CONFIG_NETDEVICES` was disabled. With that
+option enabled, Windows received `172.16.43.2` and got an ICMP reply from
+`172.16.43.1` in 5 ms. ACM status delivery continued on `COM16`.
 
 Use the [pinned S9+ driver sources](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/tree/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3),
 the same upstream Linux version, `patch`, `depmod`, and an ARM64 static BusyBox
-with `modprobe`, `blockdev`, `timeout` and the standard shell applets.
+with `modprobe`, `blockdev`, `timeout`, `i2cget`, `ip`, `udhcpd` and the
+standard shell applets.
 
 ```sh
 bash devices/samsung-crownlte/mainline/build-peripherals.sh \

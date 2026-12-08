@@ -44,6 +44,15 @@ probe_ufs() {
     report "UFS ready: $(blockdev --getsize64 /dev/sda) bytes, GPT and USERDATA F2FS read, read-only"
 }
 
+add_ncm() {
+    modprobe usb_f_ncm || return 1
+    ncm=$gadget/functions/ncm.usb0
+    mkdir "$ncm" || return 1
+    echo 02:43:52:4f:57:01 >"$ncm/dev_addr" || return 1
+    echo 02:43:52:4f:57:02 >"$ncm/host_addr" || return 1
+    ln -s "$ncm" "$gadget/configs/c.1/ncm.usb0"
+}
+
 probe_usb() {
     modprobe s9p_max77705_muic || return 1
     modprobe phy_exynos9810_usbdrd || return 1
@@ -65,8 +74,66 @@ probe_usb() {
     echo 'Galaxy Note9 mainline probe' >"$gadget/strings/0x409/product" || return 1
     echo crown-mainline >"$gadget/strings/0x409/serialnumber" || return 1
     ln -s "$gadget/functions/acm.GS0" "$gadget/configs/c.1/acm.GS0" || return 1
-    echo "$udc" >"$gadget/UDC" || return 1
+    add_ncm || report 'USB NCM function unavailable'
+    if ! echo "$udc" >"$gadget/UDC"; then
+        [ -L "$gadget/configs/c.1/ncm.usb0" ] || return 1
+        rm "$gadget/configs/c.1/ncm.usb0" || return 1
+        echo "$udc" >"$gadget/UDC" || return 1
+        report 'USB NCM bind failed; ACM available'
+    fi
     report "USB ACM bound: $udc"
+}
+
+probe_battery() {
+    bus=
+    for adapter in /sys/class/i2c-dev/i2c-*; do
+        [ -d "$adapter" ] || continue
+        case "$(readlink -f "$adapter")" in
+            */14360000.i2c/*) bus=${adapter##*i2c-}; break ;;
+        esac
+    done
+    [ -n "$bus" ] || return 1
+    # MAX77705 VCELL is an SMBus word with a 78.125-uV step.
+    raw=$(i2cget -y "$bus" 0x36 0x09 w) || return 1
+    voltage=$((raw * 625 / 8))
+    [ "$voltage" -ge 2500000 ] && [ "$voltage" -le 5000000 ] || return 1
+    report "Battery gauge: $voltage uV (read-only)"
+}
+
+probe_network() {
+    [ -L "$gadget/configs/c.1/ncm.usb0" ] || return 1
+    iface=$(cat "$ncm/ifname") || return 1
+    ip addr add 172.16.43.1/24 dev "$iface" || return 1
+    ip link set "$iface" up || return 1
+    cat >/run/probe-udhcpd.conf <<EOF
+start 172.16.43.2
+end 172.16.43.2
+interface $iface
+max_leases 1
+option subnet 255.255.255.0
+option lease 90
+lease_file /run/probe-udhcpd.leases
+pidfile /run/probe-udhcpd.pid
+EOF
+    udhcpd -f /run/probe-udhcpd.conf 9>&- >/run/probe-udhcpd.log 2>&1 &
+    dhcp_pid=$!
+    report "USB NCM ready: 172.16.43.1 on $iface"
+    attempt=0
+    while [ "$attempt" -lt 20 ]; do
+        [ -z "$watchdog" ] || printf . >&9
+        if ! kill -0 "$dhcp_pid" 2>/dev/null; then
+            report "USB NCM DHCP stopped: $(tail -n 1 /run/probe-udhcpd.log)"
+            return 1
+        fi
+        if awk '$1 == "172.16.43.2" && $3 == "0x2" { found = 1 }
+                END { exit !found }' /proc/net/arp; then
+            report 'USB NCM host active: 172.16.43.2'
+            return 0
+        fi
+        sleep 1
+        attempt=$((attempt + 1))
+    done
+    return 1
 }
 
 probe_touch() {
@@ -123,6 +190,7 @@ probe_ufs || report 'UFS probe failed'
 dmesg -n 7
 report 'Checking I2C and USB'
 if modprobe s9p_clkgate && modprobe i2c_exynos5; then
+    probe_battery || report 'Battery gauge probe failed'
     probe_usb || report 'USB probe failed'
     if [ -n "$udc" ]; then
         for delay in 1 2 3 4 5; do
@@ -135,8 +203,13 @@ if modprobe s9p_clkgate && modprobe i2c_exynos5; then
             tail -n +1 -f /run/peripheral-status 9>&- 2>/dev/null >/dev/ttyGS0 &
         fi
     fi
-    report 'Checking touch'
-    probe_touch || report 'Touch probe failed'
+    probe_network || report 'USB NCM host was not confirmed'
+    if grep -qw 'crown_touch=off' /proc/cmdline; then
+        report 'Touch probe skipped'
+    else
+        report 'Checking touch'
+        probe_touch || report 'Touch probe failed'
+    fi
 else
     report 'Clock or I2C setup failed'
 fi
