@@ -52,9 +52,18 @@ failed because the ACM function was absent from the configuration. The
 touchscreen test stopped before an input result. ztOS was available again
 after the test.
 
-The follow-up build corrects the ACM function link and carries the proven
-Exynos AutoV9 HSI2C timing and IRQ polling fallback from the working ztOS
-kernel. Those USB and touch changes still need a device test.
+On 8 December 2026, the corrected ACM function bound to `10c00000.usb` and
+the host configured the gadget. Windows enumerated the CDC ACM interface as
+`COM16`. The Y771 module loaded with the Exynos AutoV9 timing and IRQ polling
+fallback, but the log ended while waiting for an input device after requesting
+touchscreen power recovery. The phone returned to ztOS. The installed kernel
+also recorded a timeout on its first Y771 probe and subsequently registered the
+touchscreen after retrying.
+
+For further touch tests the probe now records the recovery driver's kernel
+messages, allows 36 seconds for the input device to register, and streams USB
+status in a separate process. Touch events and USB serial message delivery
+still need device verification.
 
 Use the [pinned S9+ driver sources](https://github.com/SheroAbi/galaxy-s9plus-mainline-linux/tree/bcee6014fc2e44a4c4f1c34bca0a880d4b543ec3),
 the same upstream Linux version, `patch`, `depmod`, and an ARM64 static BusyBox

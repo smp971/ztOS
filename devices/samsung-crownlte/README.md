@@ -28,6 +28,7 @@ Status updated **7 December 2026**.
 | Boot and interface | Works | Linux 7.1 Crown Binder/COMPAT kernel, ztMETRO and native apps; interface and touch physically confirmed with the matched hardware kit. |
 | Upstream kernel RAM boot | Minimal probe verified | [Linux 7.4-rc6 RAM probe](mainline/README.md) reached userspace, displayed a 1440 × 2960 framebuffer console and restarted into ztOS. |
 | UFS on Linux 7.4-rc6 | Read-only probe verified | The [peripheral probe](mainline/README.md#peripheral-probe) read the primary GPT and `USERDATA` F2FS signature on the 128 GB UFS disk. |
+| USB on Linux 7.4-rc6 | CDC ACM enumeration verified | The [peripheral probe](mainline/README.md#peripheral-probe) bound the USB gadget, and Windows enumerated its serial port as `COM16`. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | Brightness | Software dimming confirmed | Settings → Display adjusts the composited image even with the bootloader framebuffer. OLED panel brightness control still requires native panel support. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |

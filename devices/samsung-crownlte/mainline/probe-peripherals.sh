@@ -8,11 +8,9 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 
 report() {
-    printf '\n%s\n' "$*" >/dev/tty0
     printf '<5>CROWN_PERIPHERALS %s\n' "$*" >/dev/kmsg
-    if [ -c /dev/ttyGS0 ]; then
-        timeout 1 sh -c 'printf "%s\r\n" "$1" >/dev/ttyGS0' _ "$*" || true
-    fi
+    printf '\n%s\n' "$*" >/dev/tty0
+    printf '%s\r\n' "$*" >>/run/peripheral-status
 }
 
 protect_ufs() {
@@ -75,24 +73,27 @@ probe_touch() {
     report 'Loading Y771 touch driver'
     modprobe s6sy761 || return 1
     report 'Y771 touch driver loaded'
-    for delay in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    ticks=0
+    while [ "$ticks" -lt 36 ]; do
+        [ -z "$watchdog" ] || printf . >&9
         for node in /sys/class/input/event*; do
             [ -r "$node/device/name" ] || continue
             [ "$(cat "$node/device/name")" = s6sy761 ] || continue
             report 'Touch ready: tap or swipe within 15 seconds'
-            if timeout 15 dd if="/dev/${node##*/}" of=/dev/null bs=24 count=2 2>/dev/null; then
+            if timeout -k 1 15 dd if="/dev/${node##*/}" of=/dev/null bs=24 count=2 2>/dev/null; then
                 report 'Touch events received'
             else
                 report 'Touch input registered, no events received'
             fi
             return 0
         done
-        if [ "$delay" = 1 ]; then
+        if [ "$ticks" = 0 ]; then
             report 'Requesting touch power recovery'
             modprobe s9p_acpm || report 'Touch power recovery unavailable'
             report 'Waiting for touch input device'
         fi
         sleep 1
+        ticks=$((ticks + 1))
     done
     return 1
 }
@@ -116,7 +117,12 @@ if modprobe s9p_clkgate && modprobe i2c_exynos5; then
             sleep 1
         done
         report "USB host state: $(cat "/sys/class/udc/$udc/state")"
+        # A host that does not read ACM must not hold up the hardware probe.
+        if [ -c /dev/ttyGS0 ]; then
+            tail -n +1 -f /run/peripheral-status 9>&- 2>/dev/null >/dev/ttyGS0 &
+        fi
     fi
+    dmesg -n 7
     report 'Checking touch'
     probe_touch || report 'Touch probe failed'
 else
