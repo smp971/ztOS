@@ -1,0 +1,6 @@
+[Unit]
+Description=Return automatically from the native Mobian RAM test
+
+[Timer]
+OnBootSec=135s
+AccuracySec=1s

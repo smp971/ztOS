@@ -1,0 +1,6 @@
+[Unit]
+Description=Reboot the read-only Mobian RAM test back to ztOS
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "<5>CROWN_MOBIAN Returning to ztOS" >/dev/kmsg; echo "Returning to ztOS" >>/run/mobian-test/status; sync; systemctl reboot --force --force'

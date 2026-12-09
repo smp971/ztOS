@@ -1,0 +1,8 @@
+[Unit]
+Description=Record that Mobian reached early systemd units
+DefaultDependencies=no
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "<5>CROWN_MOBIAN Mobian PID 1 reached sysinit" >/dev/kmsg; echo "Mobian PID 1 reached sysinit" >>/run/mobian-test/status'

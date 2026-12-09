@@ -1,0 +1,6 @@
+[Unit]
+Description=Send native Mobian RAM test status over USB serial
+ConditionPathExists=/dev/ttyGS0
+
+[Service]
+ExecStart=/bin/sh -c 'exec tail -n +1 -F /run/mobian-test/status >/dev/ttyGS0'

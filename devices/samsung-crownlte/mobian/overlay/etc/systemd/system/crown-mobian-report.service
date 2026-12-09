@@ -1,0 +1,7 @@
+[Unit]
+Description=Report readiness of the native Mobian RAM test
+After=phosh.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/crown-mobian-report

@@ -30,6 +30,7 @@ Status updated **7 December 2026**.
 | UFS on Linux 7.4-rc6 | Read-only probe verified | The [peripheral probe](mainline/README.md#peripheral-probe) read the primary GPT and `USERDATA` F2FS signature on the 128 GB UFS disk. |
 | USB on Linux 7.4-rc6 | CDC ACM and NCM verified | The [peripheral probe](mainline/README.md#peripheral-probe) sent status messages over `COM16`, leased an IPv4 address to Windows and replied to a host ping. |
 | Battery gauge on Linux 7.4-rc6 | Voltage read verified | The [peripheral probe](mainline/README.md#peripheral-probe) read the MAX77705 cell voltage over I²C. |
+| Mobian Trixie native RAM test | Systemd, Phoc and Phosh verified | The [Mobian RAM probe](mobian/README.md) booted a separate Mobian image with Crown Linux 7.1 and returned to ztOS on a timer. Touch remains pending in this mode. |
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | Brightness | Software dimming confirmed | Settings → Display adjusts the composited image even with the bootloader framebuffer. OLED panel brightness control still requires native panel support. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |

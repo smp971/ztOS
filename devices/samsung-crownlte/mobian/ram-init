@@ -1,0 +1,91 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+export PATH=/bin
+/bin/busybox --install -s /bin
+mkdir -p /proc /sys /dev /run /newroot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o mode=755 tmpfs /run
+mkdir -p /run/mobian-test /run/mobian-host /run/mobian-base /run/mobian-rw
+
+report() {
+    printf '<5>CROWN_MOBIAN %s\n' "$*" >/dev/kmsg
+    printf '\n%s\n' "$*" >/dev/tty0
+    printf '%s\n' "$*" >>/run/mobian-test/status
+}
+
+fail() {
+    report "$*; returning to ztOS"
+    sleep 5
+    sync
+    reboot -f
+    while :; do sleep 60; done
+}
+
+probe_usb() {
+    mount -t configfs configfs /sys/kernel/config || return 1
+    for attempt in 1 2 3 4 5; do
+        set -- /sys/class/udc/*
+        [ -d "$1" ] && break
+        sleep 1
+    done
+    [ -d "$1" ] || return 1
+    gadget=/sys/kernel/config/usb_gadget/crown-mobian
+    mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1" "$gadget/functions/acm.GS0" || return 1
+    echo 0x1d6b >"$gadget/idVendor" && echo 0x0104 >"$gadget/idProduct" || return 1
+    echo 'Galaxy Note9 Mobian RAM test' >"$gadget/strings/0x409/product" || return 1
+    echo crown-mobian-ram >"$gadget/strings/0x409/serialnumber" || return 1
+    ln -s "$gadget/functions/acm.GS0" "$gadget/configs/c.1/acm.GS0" || return 1
+    echo "${1##*/}" >"$gadget/UDC"
+}
+
+report "Note9 Mobian native RAM test on $(uname -r)"
+[ "$(tr '\000' '\n' </proc/device-tree/compatible | head -n 1)" = samsung,crownlte ] || fail 'Wrong device tree'
+probe_usb || report 'USB serial unavailable'
+
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    [ -b /dev/sda25 ] && break
+    sleep 1
+done
+[ -b /dev/sda25 ] || fail 'USERDATA was not detected'
+for device in /dev/sd[a-z] /dev/sd[a-z][0-9]*; do
+    [ -b "$device" ] || continue
+    blockdev --setro "$device" || fail "Could not protect $device"
+done
+grep -qx PARTNAME=USERDATA /sys/class/block/sda25/uevent || fail 'Unexpected USERDATA layout'
+[ "$(blockdev --getro /dev/sda25)" = 1 ] || fail 'USERDATA is writable'
+mount -t f2fs -o ro,norecovery /dev/sda25 /run/mobian-host || fail 'Could not mount USERDATA read-only'
+mobian=/run/mobian-host/unencrypted/ztos/mobian-trixie
+[ "$(cat "$mobian/setup.state" 2>/dev/null)" = 'Mobian Phosh installed' ] || fail 'Mobian installation is incomplete'
+[ -f "$mobian/rootfs.img" ] && [ ! -L "$mobian/rootfs.img" ] || fail 'Mobian root image missing'
+loop=$(losetup -f) || fail 'No free loop device'
+losetup -r "$loop" "$mobian/rootfs.img" || fail 'Could not attach the Mobian image'
+mount -t ext4 -o ro,noload "$loop" /run/mobian-base || fail 'Could not mount the Mobian image read-only'
+mount -t tmpfs -o mode=700,size=1024M tmpfs /run/mobian-rw || fail 'Could not allocate the RAM overlay'
+mkdir /run/mobian-rw/upper /run/mobian-rw/work
+mount -t overlay overlay -o lowerdir=/run/mobian-base,upperdir=/run/mobian-rw/upper,workdir=/run/mobian-rw/work /newroot || fail 'Could not mount the Mobian overlay'
+[ -x /newroot/sbin/init ] && [ -x /newroot/usr/libexec/phosh ] || fail 'Mobian init or Phosh is missing'
+cp -a /mobian-test/. /newroot/ || fail 'Could not set up the RAM session'
+mkdir -p /newroot/etc/systemd/system/graphical.target.wants /newroot/etc/systemd/system/multi-user.target.wants /newroot/etc/systemd/system/sysinit.target.wants
+rm -f /newroot/etc/systemd/system/default.target
+ln -s /usr/lib/systemd/system/graphical.target /newroot/etc/systemd/system/default.target || fail 'Could not set the graphical boot target'
+for unit in crown-mobian-return.timer crown-mobian-serial.service; do
+    ln -sfn "/etc/systemd/system/$unit" "/newroot/etc/systemd/system/multi-user.target.wants/$unit" || fail "Could not enable $unit"
+done
+ln -sfn /usr/lib/systemd/system/phosh.service /newroot/etc/systemd/system/graphical.target.wants/phosh.service || fail 'Could not enable Phosh'
+ln -sfn /etc/systemd/system/crown-mobian-report.service /newroot/etc/systemd/system/graphical.target.wants/crown-mobian-report.service || fail 'Could not enable diagnostics'
+ln -sfn /etc/systemd/system/crown-mobian-early.service /newroot/etc/systemd/system/sysinit.target.wants/crown-mobian-early.service || fail 'Could not enable early diagnostics'
+cp /bin/busybox /run/mobian-test/busybox || fail 'Could not stage boot timeout'
+report 'Launching Mobian systemd with USERDATA and base image read-only'
+cd /newroot || fail 'Could not enter the Mobian root'
+(
+    /bin/busybox sleep 155
+    printf '<5>CROWN_MOBIAN Early boot timeout; returning to ztOS\n' >dev/kmsg
+    exec run/mobian-test/busybox reboot -f
+) &
+cd /
+for path in proc sys dev run; do
+    mount --move "/$path" "/newroot/$path" || fail "Could not move $path"
+done
+exec switch_root /newroot /sbin/init

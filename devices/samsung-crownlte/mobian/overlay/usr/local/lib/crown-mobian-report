@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+
+report() {
+    printf '<5>CROWN_MOBIAN %s\n' "$*" >/dev/kmsg
+    printf '%s\n' "$*" >>/run/mobian-test/status
+}
+
+. /etc/os-release
+report "Native root: $PRETTY_NAME; PID 1: $(cat /proc/1/comm)"
+report "Mobian packages: $(dpkg-query -W -f='${Version}' mobian-phosh-base)"
+if [ -c /dev/dri/card0 ]; then
+    report 'DRM card0 is available'
+fi
+for attempt in $(seq 1 15); do
+    if pgrep -u 1000 -x phoc >/dev/null && pgrep -u 1000 -x phosh >/dev/null; then
+        report 'Native Phosh and Phoc are running'
+        break
+    fi
+    sleep 1
+done
+if [ "$attempt" = 15 ] && ! pgrep -u 1000 -x phosh >/dev/null; then
+    report "Phosh did not start: $(systemctl show phosh.service -p ActiveState --value)"
+    journalctl -b -u phosh.service -n 12 -o cat --no-pager |
+        while IFS= read -r line; do report "Phosh: $line"; done
+fi
+for node in /sys/class/input/event*; do
+    [ -r "$node/device/name" ] || continue
+    [ "$(cat "$node/device/name")" = s6sy761 ] || continue
+    report "Touchscreen registered at /dev/$(basename "$node")"
+    break
+done
