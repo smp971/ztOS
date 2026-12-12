@@ -1,6 +1,6 @@
 # Note9 screen-off and system suspend
 
-Status: **7 December 2026**, SM-N960F prototype.
+Status: **12 December 2026**, SM-N960F prototype.
 
 ## Accepted screen-off behavior
 
@@ -23,7 +23,13 @@ The running `7.1.0-ztos-crownlte-rescue-g8cd9520d35a6-dirty` exposes
 `freeze mem disk`, but `mem_sleep` contains only `[s2idle]` and the CPU-idle
 driver is `none` on a normal boot. Automatic sleep and systemd suspend
 remain masked. The optional backend can expose `deep` for one explicit
-trial. Idle power consumption has not been measured off the charger.
+trial.
+
+A screen-off trial on battery sampled the fuel gauge nine times across
+40 seconds. Median discharge current was 590 mA and Linux accumulated
+no time in suspend. Camera had been left open in this trial and still
+held the capture device afterwards. Repeat from Start with Camera
+closed before using a measurement as a baseline for idle power.
 
 The power-key wake source is enabled. Initially the RTC class was absent;
 the exact-kernel [Crown RTC module](modules/rtc/README.md) now provides it.
