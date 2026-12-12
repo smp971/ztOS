@@ -1761,14 +1761,6 @@ static void v4l2_ready(int fd, void *data);
 static void tick(void) {
 	uint32_t now = zmc_now_ms();
 	static uint32_t last_scene;
-	if (!zmc.active && source_running) {
-		resume_source = src.kind;
-		record_stop();
-		source_stop();
-		ui.timer_left = -1;
-		ui.focusing = ui.focused = false;
-		chrome_redraw_mark();
-	}
 	save_finish();
 	record_finish(false);
 	if (!zmc.active) {
@@ -1897,8 +1889,20 @@ static void arrived(int page) {
 }
 
 static void activation_changed(bool active) {
-	/* Run the camera transition outside the configure handler. */
-	if (camera_ready) zmc_every(FPS_MS, tick);
+	if (!camera_ready) return;
+	/* A hidden window may not get another frame to finish its animation. */
+	if (!active && source_running) {
+		resume_source = src.kind;
+		record_stop();
+		source_stop();
+		ui.timer_left = -1;
+		ui.focusing = ui.focused = false;
+		chrome_redraw_mark();
+	}
+	if (active || save.busy || video.running)
+		zmc_every(FPS_MS, tick);
+	else
+		zmc_every(0, NULL);
 }
 
 static const struct zmc_app camera = {

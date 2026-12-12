@@ -28,6 +28,11 @@ with `libx264` is installed. It records from the current preview, scales the
 long edge to at most 720 pixels and stops after two minutes. Open the MP4
 from Files. Photo capture continues to save PNGs at the sensor's still resolution.
 
+Camera releases the sensor when the screen goes dark, while the lock screen
+is visible, and when its window moves to the background. An in-progress
+recording closes and saves the frames already captured. Returning to Camera
+reopens the selected source.
+
 Build with `BUILD_CROWN_CAMERA=1` in `media/build.sh` using the flashed
 kernel's own build inputs and exports. When extending a matched Note9 kit,
 point `CROWN_CAMERA_MODULE_DIR` at the directory containing `mc.ko`,
