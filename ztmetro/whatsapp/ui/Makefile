@@ -11,11 +11,11 @@ CORE = core/zrnmetrocore.c core/zrnmetrogpu.c core/xdg-shell-protocol.c core/vie
 OBJ = $(addprefix .obj/,$(notdir $(CORE:.c=.o)))
 WRAP = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
 
-ztwhatsapp: ztwhatsapp.cpp qr.h $(OBJ)
+ztwhatsapp: ztwhatsapp.cpp qr.h $(ROOT)/core/zrnmetrocore.h $(OBJ)
 	$(CXX) $(CXXFLAGS) -std=c++20 -Wall -Wno-unused-parameter $(INC) -c -o .obj/ztwhatsapp.o ztwhatsapp.cpp
 	$(CXX) -o $@ .obj/ztwhatsapp.o $(OBJ) $(WRAP) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
 
-.obj/%.o: $(ROOT)/core/%.c
+.obj/%.o: $(ROOT)/core/%.c $(ROOT)/core/zrnmetrocore.h
 	@mkdir -p .obj
 	$(CC) $(CFLAGS) -std=c11 -Wno-unused-parameter $(INC) -c -o $@ $<
 .obj/%.o: $(ROOT)/retro/%.c

@@ -2657,7 +2657,7 @@ static void present(void) {
 		return;
 	}
 	/* a page at rest or scrolling, with nothing pressed: the list's own surface */
-	if (list_surface && !vl.active && !zmc.anim_active && !zmc.quit_after_anim && !zmc.busy &&
+	if (list_surface && !zmc.app->paint_overlay && !vl.active && !zmc.anim_active && !zmc.quit_after_anim && !zmc.busy &&
 			!zmc.slide_active && !zmc.swiping && !zmc.spring &&
 			zmc.press_to <= 0 && press_amount() <= 0.001 && zmc.height > HEADER_H + 8) {
 		int shown = present_list(scale);
@@ -2734,6 +2734,14 @@ static void present(void) {
 		cairo_paint(cr);
 	}
 
+	if (zmc.app->paint_overlay && !zmc.anim_active && !zmc.quit_after_anim &&
+			!zmc.slide_active && !zmc.swiping && !zmc.spring) {
+		cairo_reset_clip(cr);
+		cairo_identity_matrix(cr);
+		cairo_scale(cr, scale, scale);
+		cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+		zmc.app->paint_overlay(cr, zmc.page);
+	}
 	if (zmc.busy && !zmc.anim_active) {
 		cairo_reset_clip(cr);
 		cairo_identity_matrix(cr);
@@ -5205,6 +5213,13 @@ int zmc_run(const struct zmc_app *app, int first_page) {
 		double s = ceil(strtod(shell_scale, NULL) - 0.01);
 		zmc.scale = s > 4 ? 4 : (int)s;
 	}
+	bool crown_shm = false;
+	if (app->crown_shm && !getenv("ZMC_RENDERER")) {
+		char compatible[128];
+		zmc_read_file("/proc/device-tree/compatible", compatible, sizeof(compatible));
+		crown_shm = !strcmp(compatible, "samsung,crownlte");
+		if (crown_shm && zmc.scale > 2) zmc.scale = 2;
+	}
 	zmc.display = wl_display_connect(NULL);
 	if (!zmc.display) {
 		fprintf(stderr, "%s: failed to connect to Wayland display\n", app->app_id);
@@ -5231,7 +5246,7 @@ int zmc_run(const struct zmc_app *app, int first_page) {
 	xdg_toplevel_set_title(zmc.toplevel, app->title);
 	xdg_toplevel_set_app_id(zmc.toplevel, app->app_id);
 	zmc_trace("toplevel");
-	zmg_init(zmc.display, zmc.surface, zmc.width, zmc.height, zmc.scale);
+	if (!crown_shm) zmg_init(zmc.display, zmc.surface, zmc.width, zmc.height, zmc.scale);
 	zmc_trace("gpu ready");
 	if (!zmg_ready() && subcompositor && viewporter) {
 		/* the list's own surface, over the window, taking no touches itself

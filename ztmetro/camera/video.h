@@ -6,7 +6,7 @@ static struct {
 	pthread_mutex_t lock;
 	pthread_cond_t ready;
 	pthread_t thread;
-	bool running, closing, done, saved;
+	bool running, closing, done, saved, sound;
 	int fd, width, height;
 	pid_t child;
 	cairo_surface_t *queued;
@@ -14,6 +14,23 @@ static struct {
 } video = { .lock = PTHREAD_MUTEX_INITIALIZER, .ready = PTHREAD_COND_INITIALIZER };
 
 extern char **environ;
+
+static bool encoder_finished(pid_t child) {
+	uint32_t start = zmc_now_ms();
+	for (;;) {
+		int status;
+		pid_t result = waitpid(child, &status, WNOHANG);
+		if (result == child) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (result < 0 && errno != EINTR) return false;
+		if (zmc_now_ms() - start > 10000) {
+			kill(child, SIGKILL);
+			while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+			return false;
+		}
+		struct timespec delay = { .tv_nsec = 50000000 };
+		nanosleep(&delay, NULL);
+	}
+}
 
 static void *video_write(void *unused) {
 	bool ok = true;
@@ -43,13 +60,8 @@ static void *video_write(void *unused) {
 		if (ok) frames++;
 	}
 	close(video.fd);
-	int status;
-	pid_t waited;
-	do {
-		waited = waitpid(video.child, &status, 0);
-	} while (waited < 0 && errno == EINTR);
-	bool saved = ok && frames && waited == video.child && WIFEXITED(status) &&
-		WEXITSTATUS(status) == 0 && link(video.partial, video.path) == 0;
+	bool encoded = encoder_finished(video.child);
+	bool saved = ok && frames && encoded && link(video.partial, video.path) == 0;
 	unlink(video.partial);
 	pthread_mutex_lock(&video.lock);
 	video.saved = saved;
@@ -92,15 +104,30 @@ static void record_start(void) {
 		note("cannot open video encoder input");
 		return;
 	}
+	struct timeval limit = { .tv_sec = 4 };
+	setsockopt(fds[0], SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
 	char size[24];
 	snprintf(size, sizeof(size), "%dx%d", video.width, video.height);
-	char *argv[] = { "ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
+	video.sound = ui.microphone;
+	const char *source = getenv("ZT_CAMERA_AUDIO_SOURCE");
+	char *input[] = { "ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo",
 		"-pixel_format", "bgra", "-video_size", size, "-framerate", "30",
-		"-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
-		"-an", "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "2",
+		"-use_wallclock_as_timestamps", "1", "-i", "pipe:0" };
+	char *audio[] = { "-f", "pulse", "-name", "ztCamera",
+		"-i", (char *)(source && source[0] ? source : "default"),
+		"-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "96k", "-shortest" };
+	char *output[] = { "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "2",
 		"-preset", "ultrafast", "-pix_fmt", "yuv420p", "-maxrate", "3M",
 		"-bufsize", "6M", "-movflags", "+faststart", "-f", "mp4",
 		"-y", video.partial, NULL };
+	char *argv[G_N_ELEMENTS(input) + G_N_ELEMENTS(audio) + G_N_ELEMENTS(output)];
+	memcpy(argv, input, sizeof(input));
+	size_t count = G_N_ELEMENTS(input);
+	if (video.sound) {
+		memcpy(&argv[count], audio, sizeof(audio));
+		count += G_N_ELEMENTS(audio);
+	}
+	memcpy(&argv[count], output, sizeof(output));
 	posix_spawn_file_actions_t actions;
 	int err = posix_spawn_file_actions_init(&actions);
 	if (!err) {
@@ -119,7 +146,7 @@ static void record_start(void) {
 	video.closing = video.done = video.saved = false;
 	if (pthread_create(&video.thread, NULL, video_write, NULL) != 0) {
 		close(video.fd);
-		while (waitpid(video.child, NULL, 0) < 0 && errno == EINTR) {}
+		encoder_finished(video.child);
 		unlink(video.partial);
 		note("cannot start video writer");
 		return;
@@ -161,7 +188,7 @@ static void record_finish(bool wait) {
 	raw.video_w = raw.video_h = 0;
 	if (!wait) {
 		if (video.saved) note("saved %s", strrchr(video.path, '/') + 1);
-		else note("video could not be saved");
+		else note(video.sound ? "could not save video with microphone" : "video could not be saved");
 		chrome_redraw_mark();
 	}
 }

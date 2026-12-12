@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Exec=ztutilities calculator
+Icon=accessories-calculator
+Terminal=false
+Categories=Utility;

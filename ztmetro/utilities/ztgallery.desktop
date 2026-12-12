@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gallery
+Exec=ztutilities gallery %f
+Icon=folder-pictures
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;

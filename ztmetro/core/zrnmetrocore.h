@@ -101,6 +101,10 @@ struct zmc_app {
 	void (*resized)(void);
 	/* The compositor changed whether this window is active. */
 	void (*activation_changed)(bool active);
+	/* Use shared-memory buffers on crownlte when no renderer is requested. */
+	bool crown_shm;
+	/* Optional fixed overlay for the shared-memory renderer, in window points. */
+	void (*paint_overlay)(cairo_t *cr, int page);
 };
 
 struct zmc_buffer {

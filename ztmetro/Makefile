@@ -21,7 +21,7 @@ endif
 all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
 	coru/ztoscoru notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
 	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial \
-	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring
+	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring utilities/ztutilities
 
 sounds/ztos-sounds: sounds/ztos-sounds.c
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags libpulse) -o $@ $< $(shell pkg-config --libs libpulse) -lm
@@ -74,6 +74,16 @@ APP_LIBS = $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(APP_PKGS)) $(IAL_LIBS)
 # for why its viewfinder runs against a source that is not a sensor)
 camera/ztcamera: camera/ztcamera.c camera/raw-source.h camera/video.h $(CORE_DEPS)
 	$(APP_BUILD) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS)
+
+utilities/ztutilities: utilities/ztutilities.c $(wildcard utilities/*.h) $(CORE_DEPS)
+	$(APP_BUILD) -o $@ utilities/ztutilities.c $(CORE) $(APP_LIBS)
+
+.PHONY: install-utilities
+install-utilities: utilities/ztutilities
+	install -Dm755 utilities/ztutilities $(DESTDIR)/usr/local/bin/ztutilities
+	install -d $(DESTDIR)/usr/local/share/applications
+	install -m644 utilities/*.desktop $(DESTDIR)/usr/local/share/applications/
+	install -Dm644 utilities/ztos-alarm@.service $(DESTDIR)/usr/local/lib/systemd/user/ztos-alarm@.service
 
 # the passcode daemon (root) and its tool; Settings and the shell speak to it
 # through passcoded/passcode-proto.h
@@ -250,6 +260,7 @@ check-arch: all
 	done; exit $$bad
 
 install: check-arch
+	$(MAKE) install-utilities
 	install -Dm755 demoloop/ztos-demoloop /usr/local/bin/ztos-demoloop
 	install -Dm644 demoloop/ztos-demoloop.service /usr/lib/systemd/user/ztos-demoloop.service
 	install -Dm755 auth/ztos-polkit-agent /usr/local/bin/ztos-polkit-agent
@@ -335,7 +346,7 @@ install-desktop: $(DESKTOP)
 
 clean:
 	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
-		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
+		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera utilities/ztutilities core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 
 # Uses a private Wayland seat; does not touch the running compositor or display.

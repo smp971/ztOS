@@ -23,10 +23,18 @@ It uses Panfrost to develop the Bayer frames, with contrast autofocus on
 both cameras. Rear variable aperture,
 the telephoto sensor and the iris camera remain experimental.
 
-Video mode saves silent H.264 MP4 clips in `~/Pictures/ztCamera` when FFmpeg
-with `libx264` is installed. It records from the current preview, scales the
-long edge to at most 720 pixels and stops after two minutes. Open the MP4
-from Files. Photo capture continues to save PNGs at the sensor's still resolution.
+The [stock Note9 device tree](https://raw.githubusercontent.com/Scion-Project/android_kernel_samsung_exynos9810/e5906667068e/arch/arm64/boot/dts/exynos/exynos9810-crownlte_eur_open_26.dts)
+describes the S5K3M3 telephoto sensor at 7-bit I²C address `0x2d` on
+controller `0x10880000` and its actuator at `0x0f` on `0x10890000`. The
+current Crown driver exposes the primary rear and front sensors. Telephoto
+bring-up still needs power sequencing, sensor identification and CSI capture.
+
+Video mode saves H.264 MP4 clips in `~/Pictures/ztCamera` when FFmpeg with
+`libx264` is installed. The microphone is on by default and adds an AAC audio
+track. Use **video microphone** in the Camera menu to record without sound.
+The app records from the current preview, scales the long edge to at most 720
+pixels and stops after two minutes. Open the MP4 from Files. Photos are saved as
+PNGs at the sensor's still resolution.
 
 Camera releases the sensor when the screen goes dark, while the lock screen
 is visible, and when its window moves to the background. An in-progress

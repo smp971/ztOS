@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Clock
+Exec=ztutilities clock
+Icon=preferences-system-time
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,8 @@
+[Unit]
+Description=ztOS Clock alarm %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ztutilities --ring %i
+TimeoutStartSec=20
+NoNewPrivileges=yes

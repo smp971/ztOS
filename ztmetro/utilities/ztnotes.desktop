@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+Exec=ztutilities notes
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;

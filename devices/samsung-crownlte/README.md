@@ -34,6 +34,8 @@ Status updated **12 December 2026**.
 | Display and touch | Works | Bootloader framebuffer at 1440 × 2960, Crown Y771 touch and graphical navigation. Native panel takeover and suspend remain separate work. |
 | Brightness | Software dimming confirmed | Settings → Display adjusts the composited image even with the bootloader framebuffer. OLED panel brightness control still requires native panel support. |
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |
+| Native utilities | Installed | Calculator, Calendar, Clock, Notes and Gallery render through Wayland shared-memory buffers on the Note9. Calendar and Notes save locally. Clock schedules daily alarms through the user systemd session. |
+| Native WhatsApp | Installed, pairing pending | Opens from Start with the shared-memory renderer on the Note9. Engine and UI tests use simulated accounts. |
 | USB administration | Partial | CDC-NCM network/DHCP, SSH and USB serial console work. NCM traffic stalled during the call session; serial remained usable and rebinding the gadget restored the link. |
 | Internal storage | Works | Read-only base image with a separate 32 GiB ext4 writable overlay inside Android USERDATA; persistence tested. Settings has a storage page. |
 | Wi-Fi and 4G failover | Works in the tested setup | HTTPS passed over Wi-Fi, over `rmnet0` after disconnecting Wi-Fi, and over the restored Wi-Fi connection. USB management stayed connected. |
@@ -54,6 +56,7 @@ Status updated **12 December 2026**.
 | microSD | FAT32 read/write accepted | The 128 GB card mounts at `/media/sdcard`; Files access physically confirmed. Read/fsync/write/readback/deletion, filesystem checks, reader restart and mounting after a full reboot passed. About 3.1 MB/s in the accepted legacy PIO mode; other filesystems remain separate tests. |
 | Rear flashlight | Works | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. The matched module/service also started under the new Binder kernel. |
 | Front and main rear cameras | Works in ztCamera | [Native RAW capture and ztCamera](../../camera/README.md#note9-front-and-primary-rear-cameras). Live preview, facing switch and autofocus verified on both sensors. |
+| Camera video audio | Encoder verified | MP4 with AAC sound and silent mode passed with an isolated test audio source. The Camera menu controls whether recording uses the microphone. |
 | Telephoto / iris / GNSS | Unvalidated | See [IRIS.md](IRIS.md) for the iris sensor. |
 | Waydroid | Basic use accepted | Android 13 boots with Binder, ARM32 vendor compatibility, DHCP/DNS and Panfrost/GLES. Android Settings works with touch after the Note9 compact portrait geometry correction. Other apps and Android audio/camera/calls need separate validation. |
 | Suspend / RTC | Screen-off and awake alarms accepted | The experimental backend entered AP sleep but woke before the RTC alarm. Automatic suspend stays disabled. See [SLEEP.md](SLEEP.md). |

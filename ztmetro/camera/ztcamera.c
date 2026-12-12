@@ -14,7 +14,7 @@
  *   - a raw YUYV file replayed in a loop (--replay FILE [--size WxH] [--rate]);
  *   - any /dev/videoN that exists (--device), through the ordinary V4L2 mmap
  *     streaming path, waiting for the day a sensor driver lands.
- * Photos go to ~/Pictures/ztCamera as PNGs; video goes there as silent MP4.
+ * Photos go to ~/Pictures/ztCamera as PNGs; video goes there as MP4.
  *
  * Nothing here draws a window or handles a finger: ZrnMetroCore does. The
  * viewfinder is a texture quad drawn over the black page every frame, the
@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -36,11 +37,13 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <linux/videodev2.h>
+#include <glib.h>
 
 #include "zrnmetrocore.h"
 #include "zrnmetrogpu.h"
@@ -98,7 +101,7 @@ static struct {
 
 static struct {
 	enum mode mode;
-	bool front, grid, recording, reviewing, about, menu;
+	bool front, grid, recording, reviewing, about, menu, microphone;
 	int timer_setting;	/* the self-timer: 0 off, or 3 / 10 seconds */
 	int timer_left;		/* counting down, -1 when not */
 	int ctl[N_CONTROLS];
@@ -115,7 +118,8 @@ static struct {
 	int fps;
 	char note[130];		/* the last thing worth a line at the bottom */
 	uint32_t note_until;
-} ui = { .mode = MODE_PHOTO, .dial = -1, .timer_left = -1, .ctl = { 0, 0, 0, 0, 6 } };
+} ui = { .mode = MODE_PHOTO, .dial = -1, .timer_left = -1, .microphone = true,
+	.ctl = { 0, 0, 0, 0, 6 } };
 
 static cairo_surface_t *chrome, *dial_sf, *scratch, *prev, *white;
 static unsigned chrome_rev, dial_rev;
@@ -146,7 +150,7 @@ static double dial_cy(void) { return zmc.height / 2; }
 static double thumb_y(void) { return zmc.height - 92; }
 #define THUMB_W	88
 #define THUMB_H	66
-#define MENU_ITEMS	6
+#define MENU_ITEMS	7
 
 static void chrome_redraw_mark(void) { chrome_stale = true; }
 
@@ -158,6 +162,32 @@ static void note(const char *fmt, ...) {
 	va_end(ap);
 	ui.note_until = zmc_now_ms() + 3400;
 	chrome_redraw_mark();
+}
+
+static char *microphone_path(void) {
+	return g_build_filename(g_get_user_config_dir(), "ztos", "camera-microphone", NULL);
+}
+
+static void microphone_load(void) {
+	g_autofree char *path = microphone_path();
+	g_autofree char *mode = NULL;
+	if (g_file_get_contents(path, &mode, NULL, NULL)) ui.microphone = !strcmp(mode, "on\n");
+}
+
+static void microphone_toggle(void) {
+	if (ui.recording) {
+		note("stop recording to change microphone");
+		return;
+	}
+	g_autofree char *path = microphone_path();
+	g_autofree char *dir = g_path_get_dirname(path);
+	const char *mode = ui.microphone ? "off\n" : "on\n";
+	if (g_mkdir_with_parents(dir, 0700) || !g_file_set_contents_full(path, mode, -1,
+			G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL)) {
+		note("could not save microphone setting");
+		return;
+	}
+	ui.microphone = !ui.microphone;
 }
 
 /* ---- small helpers -------------------------------------------------------- */
@@ -1195,6 +1225,7 @@ static void chrome_draw(cairo_t *cr) {
 		snprintf(buf[3], 40, "source: %s", src_label);
 		snprintf(buf[4], 40, "camera roll (%d)", roll_count);
 		snprintf(buf[5], 40, "about");
+		snprintf(buf[6], 40, "video microphone: %s", ui.microphone ? "on" : "off");
 		for (int i = 0; i < MENU_ITEMS; i++) {
 			labels[i] = buf[i];
 		}
@@ -1728,6 +1759,7 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			case 3: source_cycle(); break;
 			case 4: ui.menu = false; review_open(); return true;
 			case 5: ui.about = true; break;
+			case 6: microphone_toggle(); break;
 			}
 			ui.menu = false;
 			zmc_haptic("tap");
@@ -1975,6 +2007,7 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
+	microphone_load();
 	const char *home = getenv("HOME");
 	snprintf(roll_dir, sizeof(roll_dir), "%s/Pictures/" ROLL_DIR, home ? home : ".");
 	char pics[240];

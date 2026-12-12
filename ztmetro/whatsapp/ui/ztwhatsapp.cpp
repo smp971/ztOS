@@ -1779,7 +1779,7 @@ void run_dir_event(int fd, void *) {
 	open_file_check();
 }
 
-void overlay(int page) {
+void overlay_sync() {
 	if (!foreground && zmc.active && sock_fd >= 0) {
 		foreground = true;
 		request("set_presence", {{"available", json_object_new_boolean(true)}});
@@ -1787,6 +1787,25 @@ void overlay(int page) {
 	}
 	focus_sync();
 	accent_apply();
+}
+
+void paint_overlay(cairo_t *cr, int page) {
+	overlay_sync();
+	int height = footer_height(page);
+	if (!height) return;
+	cairo_save(cr);
+	cairo_translate(cr, 0, zmc.height - height);
+	int hits = zmc.n_hits;
+	zmc_list_lock(true);
+	if (page == P_CHAT) draw_compose(cr); else draw_chats_footer(cr, page);
+	zmc_list_lock(false);
+	zmc.n_hits = hits;
+	cairo_restore(cr);
+	if (page == P_CHAT && focus == 0) zmc_osk_box(zmc.height);
+}
+
+void overlay(int page) {
+	overlay_sync();
 	int h = footer_height(page);
 	if (!h) return;
 	static cairo_surface_t *strip;
@@ -2201,6 +2220,7 @@ const struct zmc_app app = {
 	.app_id = "ztwhatsapp", .title = "WhatsApp", .caps = "WHATSAPP",
 	.render = render, .activate = activate, .back = back, .arrived = arrived,
 	.text = typed, .overlay = overlay, .touch = touch, .resized = resized,
+	.crown_shm = true, .paint_overlay = paint_overlay,
 };
 
 /* ---- invented data, for looking without a phone ----------------------------- */
