@@ -99,6 +99,8 @@ struct zmc_app {
 	 * one. Whatever moved has stopped, the finger has been let go, a board and a
 	 * menu are closed; the page is drawn again afterwards. NULL: nothing to drop. */
 	void (*resized)(void);
+	/* The compositor changed whether this window is active. */
+	void (*activation_changed)(bool active);
 };
 
 struct zmc_buffer {

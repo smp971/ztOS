@@ -8882,12 +8882,29 @@ static void ui_sound(struct zt_server *server, enum ui_sound sound) {
 	sendto(server->key_sound_fd, packet, sizeof(packet), MSG_DONTWAIT, (struct sockaddr *)&addr, sizeof(addr));
 }
 
+static bool is_camera_toplevel(const struct zt_toplevel *toplevel) {
+	const char *id = toplevel ? toplevel->xdg_toplevel->app_id : NULL;
+	return id && !strcmp(id, "ztcamera");
+}
+
+static bool camera_visible(const struct zt_server *server) {
+	return server->screen_on && !server->locked && !server->switcher;
+}
+
+/* Camera uses the activation state to decide when to power the sensor. */
+static void camera_update_activation(struct zt_server *server) {
+	if (is_camera_toplevel(server->shown) && server->shown->mapped) {
+		wlr_xdg_toplevel_set_activated(server->shown->xdg_toplevel, camera_visible(server));
+	}
+}
+
 static void lock(struct zt_server *server) {
 	if (server->width == 0 || !server->lock_enabled) {
 		return;
 	}
 	server->locked = true;
 	server->switcher = false;
+	camera_update_activation(server);
 	server->switch_t = 0.0f;
 	animate(server, &server->switch_t, 0.0f, 1, 0, true);
 	animate(server, &server->lock_y, 0.0f, 1, 0, true);
@@ -11054,7 +11071,8 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	}
 	wl_list_for_each(t, &server->toplevels, link) {
 		if (t->mapped) {
-			wlr_xdg_toplevel_set_activated(t->xdg_toplevel, t == toplevel);
+			wlr_xdg_toplevel_set_activated(t->xdg_toplevel,
+				t == toplevel && (!is_camera_toplevel(t) || camera_visible(server)));
 		}
 	}
 	wl_event_source_timer_update(server->launch_timer, 0);
@@ -11578,6 +11596,7 @@ static void switcher_close(struct zt_server *server) {
 		return;
 	}
 	server->switcher = false;
+	camera_update_activation(server);
 	for (int i = 0; i < server->n_cards; i++) {
 		if (server->cards[i] == server->shown) {
 			server->switch_moving = false;
@@ -11648,6 +11667,7 @@ static void switcher_open(struct zt_server *server) {
 		zt_buffer_show(server, &server->card_title[i], buffer, cr, w, 24);
 	}
 	server->switcher = true;
+	camera_update_activation(server);
 	server->drop_card = -1;
 	server->drop = 0;
 	server->switch_moving = false;
@@ -11667,8 +11687,9 @@ static void switcher_pick(struct zt_server *server, int i) {
 		snap(server, &server->start_t, 1.0f);
 		snap(server, &server->app_angle, 0.0f);
 		snap(server, &server->app_alpha, 1.0f);
-	} else if (server->osk_terminal) {
-		osk_show(server, true);
+	} else {
+		camera_update_activation(server);
+		if (server->osk_terminal) osk_show(server, true);
 	}
 	server->switch_moving = false;
 		animate(server, &server->switch_x, (float)i, SWITCH_MS, 0, false);
@@ -11697,6 +11718,7 @@ static void switcher_forget(struct zt_server *server, struct zt_toplevel *toplev
 		}
 		if (server->n_cards == 0 && server->switcher) {
 			server->switcher = false;
+			camera_update_activation(server);
 			animate(server, &server->switch_t, 0.0f, SWITCH_MS, 0, false);
 		}
 		damage(server);
@@ -15537,6 +15559,7 @@ static void screen_set(struct zt_server *server, bool on) {
 		lock(server);
 		damage(server);
 	}
+	camera_update_activation(server);
 }
 
 /* ---- proximity in a call --------------------------------------------------- */
@@ -16210,6 +16233,7 @@ static void lock_open(struct zt_server *server) {
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	wl_event_source_timer_update(server->pc_tick_timer, 0);
 	server->locked = false;
+	camera_update_activation(server);
 	server->unlock_ms = now_ms() | 1;
 	if (!server->boot_logo_done) {
 		char marker[256];

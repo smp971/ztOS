@@ -3642,8 +3642,11 @@ static void xdg_toplevel_configure(void *data, struct xdg_toplevel *xdg_toplevel
 	if (zmc.configured && ((active && toplevel_ever_active) || (toplevel_active && !active)))
 		settle_when_configured = true;
 	if (active) toplevel_ever_active = true;
+	bool changed = active != toplevel_active;
 	toplevel_active = active;
 	zmc.active = active;	/* apps pause what they hold when they lose the front */
+	if (changed && zmc.configured && zmc.app->activation_changed)
+		zmc.app->activation_changed(active);
 	if (width > 0 && height > 0) {
 		if (!zmc.configured) {
 			/* nothing drawn yet: the first page is laid out at this size */

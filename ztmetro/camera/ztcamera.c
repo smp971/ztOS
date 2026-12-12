@@ -127,6 +127,8 @@ static const char *replay_path;
 static int replay_w = FRAME_W, replay_h = FRAME_H;
 static double replay_rate = 15;
 static const char *device_path;
+static enum source_kind resume_source;
+static bool camera_ready, source_running;
 
 static void note(const char *fmt, ...);
 static void record_stop(void);
@@ -253,6 +255,7 @@ static void frame_alloc(int w, int h) {
 }
 
 static void source_stop(void) {
+	source_running = false;
 	raw_close();
 	if (src.fd >= 0) {
 		zmc_watch_fd(src.fd, NULL, NULL);
@@ -412,6 +415,7 @@ static void source_start(enum source_kind want) {
 		frame_alloc(FRAME_W, FRAME_H);
 		break;
 	}
+	source_running = true;
 	chrome_redraw_mark();
 }
 
@@ -1344,9 +1348,9 @@ static void overlay(int page) {
 		chrome_rev++;
 	}
 	/* the viewfinder: the frame's middle, filling the screen */
-	if (src.kind == SRC_RAW) {
+	if (source_running && src.kind == SRC_RAW) {
 		raw_draw();
-	} else if (src.frame) {
+	} else if (source_running && src.frame) {
 		int fw = cairo_image_surface_get_width(src.frame), fh = cairo_image_surface_get_height(src.frame);
 		double k = fmax((double)zmc.width / fw, (double)zmc.height / fh);
 		double cw = zmc.width / k, chh = zmc.height / k;
@@ -1573,6 +1577,7 @@ static void review_open(void) {
 }
 
 static bool touch(int phase, int id, double x, double y, uint32_t time) {
+	if (!source_running || !zmc.active) return false;
 	static enum hit down = HIT_NONE;
 	static int ctl_i, menu_i;
 	static double down_x, down_y, last_x, last_y;
@@ -1756,6 +1761,21 @@ static void v4l2_ready(int fd, void *data);
 static void tick(void) {
 	uint32_t now = zmc_now_ms();
 	static uint32_t last_scene;
+	if (!zmc.active && source_running) {
+		resume_source = src.kind;
+		record_stop();
+		source_stop();
+		ui.timer_left = -1;
+		ui.focusing = ui.focused = false;
+		chrome_redraw_mark();
+	}
+	save_finish();
+	record_finish(false);
+	if (!zmc.active) {
+		if (!save.busy && !video.running) zmc_every(0, NULL);
+		return;
+	}
+	if (!source_running) source_start(resume_source);
 	if (ui.dial >= 0 && !ui.dial_closing) {
 		ui.dial_anim = fmin(1, ui.dial_anim + 0.16);
 	} else if (ui.dial_closing) {
@@ -1795,8 +1815,6 @@ static void tick(void) {
 	}
 	if (now - last_scene >= FPS_MS) {
 		last_scene = now;
-		save_finish();
-		record_finish(false);
 		if (src.kind == SRC_RAW) {
 			uint32_t was = raw.seq;
 			const char *why = raw_poll();
@@ -1872,18 +1890,22 @@ static void arrived(int page) {
 	white_make();
 	roll_scan();
 	thumb_load();
-	source_start(device_path ? SRC_V4L2 : replay_path ? SRC_REPLAY :
-		access(RAW_DEV, F_OK) == 0 ? SRC_RAW : SRC_SCENE);
-	if (src.kind == SRC_SCENE) {
-		snprintf(src.name, sizeof(src.name), "test scene 640x480");
-	}
-	zmc_every(FPS_MS, tick);
+	resume_source = device_path ? SRC_V4L2 : replay_path ? SRC_REPLAY :
+		access(RAW_DEV, F_OK) == 0 ? SRC_RAW : SRC_SCENE;
+	camera_ready = true;
+	if (zmc.active) zmc_every(FPS_MS, tick);
+}
+
+static void activation_changed(bool active) {
+	/* Run the camera transition outside the configure handler. */
+	if (camera_ready) zmc_every(FPS_MS, tick);
 }
 
 static const struct zmc_app camera = {
 	.app_id = "ztcamera", .title = "Camera", .caps = "ZTCAMERA",
 	.render = render, .back = back, .arrived = arrived, .overlay = overlay,
 	.touch = touch, .fixed = true, .overlay_above_header = true,
+	.activation_changed = activation_changed,
 };
 
 /* ---- one picture of it all, with no display at all -------------------------- */
@@ -1987,7 +2009,7 @@ int main(int argc, char **argv) {
 	}
 	int status = zmc_run(&camera, 0);
 	record_stop();
-	record_finish(true);
 	source_stop();
+	record_finish(true);
 	return status;
 }
