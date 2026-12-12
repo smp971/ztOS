@@ -1,12 +1,16 @@
 #!/usr/bin/python3
-"""One bounded, boot-only CP retry if SIM detection stalls. Never reset a call."""
+"""Recover the Crown CP through the matched boot and networking services."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 STATUS = Path('/run/ztoscorenetworking/status')
 ATTEMPTED = Path('/run/crown-modem-sim-retry')
+RECOVERY_LOCK = Path('/run/crown-modem-recovery.lock')
+RECOVERY_INTERVAL = 300
 
 
 def status():
@@ -16,17 +20,56 @@ def status():
         return {}
 
 
+def recovery_allowed(s):
+    return (s.get('call') == 'idle' and s.get('data') == '0' and s.get('airplane') == '0'
+            and s.get('sim') not in ('pin', 'puk'))
+
+
 def retry_allowed(s):
-    return s.get('sim') == 'error' and s.get('call') == 'idle' and s.get('data') == '0'
+    return s.get('sim') == 'error' and recovery_allowed(s)
 
 
 def command(*args):
     subprocess.run(args, check=True, timeout=55)
 
 
+def recover(allowed, *, rate_limit=False):
+    with RECOVERY_LOCK.open('a+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('CROWN_MODEM_RECOVERY_ALREADY_RUNNING')
+            return False
+        if not allowed(status()):
+            print('CROWN_MODEM_RECOVERY_SKIPPED_STATE', flush=True)
+            return False
+        now = time.monotonic()
+        lock.seek(0)
+        previous = lock.read().strip()
+        if rate_limit and previous and now - float(previous) < RECOVERY_INTERVAL:
+            print('CROWN_MODEM_RECOVERY_COOLDOWN', flush=True)
+            return False
+        lock.seek(0)
+        lock.truncate()
+        lock.write(f'{now}\n')
+        lock.flush()
+
+        print('CROWN_MODEM_RECOVERY_START', flush=True)
+        command('systemctl', 'stop', 'crown-network.service')
+        command('systemctl', 'restart', 'crown-modem-boot.service')
+        command('systemctl', 'start', 'crown-network.service')
+        print('CROWN_MODEM_RECOVERY_COMPLETE', flush=True)
+        return True
+
+
 def main():
     if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
         raise SystemExit('Not Crown')
+    if sys.argv[1:] == ['--recover']:
+        recover(recovery_allowed, rate_limit=True)
+        return
+    if sys.argv[1:]:
+        raise SystemExit('Usage: crown-modem-check [--recover]')
     # Remain idle while the first SIM interrogation and registration settle.
     for _ in range(20):
         s = status()
@@ -41,17 +84,8 @@ def main():
         print('CROWN_SIM_RETRY_ALREADY_ATTEMPTED'); return
     with os.fdopen(fd, 'w') as f:
         f.write('one boot-only SIM detection retry\n')
-    # Recheck immediately before the disruptive operation.
-    if not retry_allowed(status()):
-        print('CROWN_SIM_RETRY_CANCELLED_STATE_CHANGED'); return
-    print('CROWN_SIM_RETRY_START', flush=True)
-    command('systemctl', 'stop', 'crown-network.service')
-    try:
-        command('systemctl', 'restart', 'crown-modem-boot.service')
-    except Exception:
-        print('CROWN_SIM_RETRY_CP_FAILED_NO_LOOP', flush=True)
-        raise
-    command('systemctl', 'start', 'crown-network.service')
+    if not recover(retry_allowed):
+        return
     for _ in range(20):
         if status().get('sim') == 'ready':
             print('CROWN_SIM_RECOVERED'); return

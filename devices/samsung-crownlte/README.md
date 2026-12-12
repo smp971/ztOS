@@ -21,7 +21,7 @@ Other Note9 variants and board revisions have not been accepted by this port.
 These entries describe the installed prototype and accumulated physical tests.
 A successful CI build verifies compilation and packaging, not hardware behavior.
 Detailed evidence and earlier bring-up stages are in [BRINGUP.md](BRINGUP.md).
-Status updated **7 December 2026**.
+Status updated **12 December 2026**.
 
 | Component | State | What has been confirmed / what remains |
 |---|---|---|
@@ -40,7 +40,7 @@ Status updated **7 December 2026**.
 | Bluetooth | Partial | Controller, discovery, LG FP3 pairing and audio tested. Extended reconnection and playback reliability still need work. |
 | Speakers | Works, startup validation pending | User-confirmed media tones and interface audio. PipeWire capture failure isolation and saved-call-route protection are installed. |
 | Microphone | Works, startup validation pending | Local recording/playback physically confirmed. The microphone node is present after audio recovery; independent cold-start readiness still needs testing. |
-| SIM and cellular | Partial | Primary SIM detection, PIN unlock and home/4G registration tested. New PIN management and scoped APN controls have native regression coverage; real PIN changes and extended network reliability are not yet accepted. |
+| SIM and cellular | Partial | Primary SIM detection, PIN unlock and home/4G registration tested. Recovery restored the SIM and 4G registration after `CRASH_EXIT` without a phone reboot. PIN management and scoped APN controls have regression coverage. Live PIN changes and extended network reliability remain pending. |
 | Voice calls | Basic use accepted | Two-way SIM-call audio on earpiece and speaker, clear return to earpiece, and usable touch/proximity after hangup physically confirmed. Matched VSS startup and routing fixes are installed and persistent; cold boot, incoming calls and extended reliability still need acceptance. |
 | SMS | Unvalidated | The modem interface exposes SMS operations; end-to-end delivery has not been accepted. |
 | NFC | Works for tag reading | Physical NFC tag detection confirmed with the Crown initialization correction. |
