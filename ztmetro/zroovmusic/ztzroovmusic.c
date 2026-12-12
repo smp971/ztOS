@@ -1786,6 +1786,19 @@ static const struct zmc_app app = {
 	.text = typed, .overlay = overlay, .touch = touch,
 };
 
+static void set_crown_render_scale(void) {
+	char compatible[128] = "";
+	zmc_read_file("/proc/device-tree/compatible", compatible, sizeof(compatible));
+	if (strcmp(compatible, "samsung,crownlte") != 0) return;
+	/* At native scale the adjacent library tabs exhaust the Crown GPU's
+	 * buffer allocation during pivot preparation. Keep the same logical
+	 * layout and GLES renderer with smaller backing textures. */
+	const char *scale = getenv("ZTMETRO_SCALE");
+	double value = scale ? strtod(scale, NULL) : 0;
+	if (value < 1 || value > 2 || !isfinite(value))
+		setenv("ZTMETRO_SCALE", "2", 1);
+}
+
 int main(int argc, char **argv) {
 	if (argc >= 4 && !strcmp(argv[1], "--shot")) {
 		/* --shot PAGE OUT [panel] [plain] */
@@ -1851,5 +1864,6 @@ int main(int argc, char **argv) {
 		tracks_clear(&requested);
 		first = P_NOW;
 	}
+	set_crown_render_scale();
 	return zmc_run(&app, first);
 }
