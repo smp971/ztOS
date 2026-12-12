@@ -123,7 +123,9 @@ static void menu_open_file(const char *path) {
 	GList *apps = g_app_info_get_all_for_type(mime_type);
 	for (GList *it = apps; it && n_handlers < MAX_HANDLERS; it = it->next) {
 		GAppInfo *app = it->data;
-		if (!g_app_info_should_show(app) || !g_app_info_supports_files(app)) continue;
+		/* Handlers such as mpv declare %U and receive local files as file: URIs. */
+		if (!g_app_info_should_show(app) ||
+				(!g_app_info_supports_files(app) && !g_app_info_supports_uris(app))) continue;
 		handlers[n_handlers++] = g_object_ref(app);
 	}
 	g_list_free_full(apps, g_object_unref);

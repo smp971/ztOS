@@ -125,6 +125,12 @@ static void record_start(void) {
 		return;
 	}
 	video.running = ui.recording = true;
+	if (src.kind == SRC_RAW) {
+		/* Develop at the encoder's size before readback; the sensor's axes
+		 * are rotated relative to the output frame. */
+		raw.video_w = video.height;
+		raw.video_h = video.width;
+	}
 	ui.rec_start = ui.rec_last_write = zmc_now_ms();
 	zmc_haptic("heavy");
 	chrome_redraw_mark();
@@ -133,6 +139,7 @@ static void record_start(void) {
 static void record_stop(void) {
 	if (!ui.recording) return;
 	ui.recording = false;
+	raw.video_w = raw.video_h = 0;
 	pthread_mutex_lock(&video.lock);
 	video.closing = true;
 	pthread_cond_signal(&video.ready);
@@ -151,6 +158,7 @@ static void record_finish(bool wait) {
 	if (video.queued) cairo_surface_destroy(video.queued);
 	video.queued = NULL;
 	video.running = ui.recording = false;
+	raw.video_w = raw.video_h = 0;
 	if (!wait) {
 		if (video.saved) note("saved %s", strrchr(video.path, '/') + 1);
 		else note("video could not be saved");
@@ -171,21 +179,20 @@ static void record_frame(uint32_t now) {
 		/* Read only the regular preview. Switching to full still capture would
 		 * stop the hardware stream between every two video frames. */
 		if (!raw_gl()) return;
-		if (raw.drawn != raw.seq) {
-			raw_develop();
-			raw.drawn = raw.seq;
-		}
+		raw_develop_preview();
 		source = raw_read_surface(raw.cam == RAW_FRONT);
 		if (!source) return;
 	}
-	cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_RGB24, video.width, video.height);
-	cairo_t *cr = cairo_create(image);
-	cairo_scale(cr, (double)video.width / cairo_image_surface_get_width(source),
-		(double)video.height / cairo_image_surface_get_height(source));
-	cairo_set_source_surface(cr, source, 0, 0);
-	cairo_paint(cr);
-	cairo_destroy(cr);
-	if (src.kind == SRC_RAW) cairo_surface_destroy(source);
+	cairo_surface_t *image = source;
+	if (src.kind != SRC_RAW) {
+		image = cairo_image_surface_create(CAIRO_FORMAT_RGB24, video.width, video.height);
+		cairo_t *cr = cairo_create(image);
+		cairo_scale(cr, (double)video.width / cairo_image_surface_get_width(source),
+			(double)video.height / cairo_image_surface_get_height(source));
+		cairo_set_source_surface(cr, source, 0, 0);
+		cairo_paint(cr);
+		cairo_destroy(cr);
+	}
 	if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS) {
 		cairo_surface_destroy(image);
 		record_stop();

@@ -55,6 +55,7 @@ static struct {
 	/* what the frame becomes */
 	unsigned out_tex, fbo;
 	int out_w, out_h;
+	int video_w, video_h;
 	int prog, u_size, u_unpack, u_first, u_gain, u_ccm, u_black, u_shade;
 	int disp, d_pitch, d_step;
 	/* the loops */
@@ -556,7 +557,7 @@ static void raw_upload(const uint8_t *base) {
 }
 
 /* The newest frame through the whole pipeline into the output texture. */
-static void raw_develop(void) {
+static void raw_develop(int w, int h) {
 	unsigned i = raw.info.index;
 	const uint8_t *base = (const uint8_t *)raw.map + i * (size_t)raw.info.area;
 	glActiveTexture(GL_TEXTURE0);
@@ -565,7 +566,6 @@ static void raw_develop(void) {
 	} else {
 		raw_upload(base);
 	}
-	int w = raw.info.w, h = raw.info.h;
 	GLint old_fbo = 0, vp[4];
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
 	glGetIntegerv(GL_VIEWPORT, vp);
@@ -596,7 +596,7 @@ static void raw_develop(void) {
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, raw.out_tex, 0);
 	glViewport(0, 0, w, h);
 	glUseProgram(raw.prog);
-	glUniform2f(raw.u_size, (float)w, (float)h);
+	glUniform2f(raw.u_size, (float)raw.info.w, (float)raw.info.h);
 	glUniform4fv(raw.u_unpack, 1, raw.unpack);
 	/* rear GB/RG: red at x 0, y 1. Front GR/BG: red at x 1, y 0. */
 	if (raw.info.bayer) {
@@ -628,6 +628,15 @@ static void raw_develop(void) {
 	}
 }
 
+static void raw_develop_preview(void) {
+	int w = raw.video_w ? raw.video_w : (int)raw.info.w;
+	int h = raw.video_h ? raw.video_h : (int)raw.info.h;
+	if (raw.drawn != raw.seq || raw.out_w != w || raw.out_h != h) {
+		raw_develop(w, h);
+		raw.drawn = raw.seq;
+	}
+}
+
 /*
  * Over the whole window, cropped to fill. The sensors lie on their sides, by
  * stock's orientation: rear 90, front 270, so the front's picture is the rear's
@@ -642,10 +651,7 @@ static void raw_draw(void) {
 	}
 	GLint old = 0;
 	glGetIntegerv(GL_CURRENT_PROGRAM, &old);
-	if (raw.drawn != raw.seq || raw.out_w != (int)raw.info.w) {
-		raw_develop();
-		raw.drawn = raw.seq;
-	}
+	raw_develop_preview();
 	glUseProgram(raw.disp);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, raw.out_tex);
@@ -751,7 +757,7 @@ static cairo_surface_t *raw_capture(void) {
 		raw_set_exposure(c, g);
 		raw_set_focus(focus);
 	}
-	raw_develop();
+	raw_develop(raw.info.w, raw.info.h);
 	raw.drawn = 0;
 	cairo_surface_t *sf = raw_read_surface(front);
 	if (full) {	/* back to the viewfinder */

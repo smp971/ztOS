@@ -61,16 +61,13 @@ for ((pass=0; pass<3; pass++)); do
         # left resumed (see ztos-waydroid-recover display).
         active)
             sudo -n /usr/local/libexec/ztos-waydroid-recover unfreeze
+            [[ $(cat "$policy") == "$state" ]] || continue
             sudo -n /usr/local/libexec/ztos-waydroid-recover display on
             ;;
-        idle)
-            launch_in_progress && exit 0
+        idle|screen-off)
+            if [[ $state == idle ]] && launch_in_progress; then exit 0; fi
             sudo -n /usr/local/libexec/ztos-waydroid-recover display off
-            push_hold_active && exit 0
-            if ! keep_awake_active; then sudo -n /usr/local/libexec/ztos-waydroid-recover freeze; fi
-            ;;
-        screen-off)
-            sudo -n /usr/local/libexec/ztos-waydroid-recover display off
+            [[ $(cat "$policy") == "$state" ]] || continue
             push_hold_active && exit 0
             if ! keep_awake_active; then sudo -n /usr/local/libexec/ztos-waydroid-recover freeze; fi
             ;;
