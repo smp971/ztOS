@@ -14,6 +14,7 @@
  * playing with this page in front.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -43,9 +44,10 @@
 #define MAX_QUEUE_ROWS 30
 #define MENU_MAX 8
 
-enum { P_LIB, P_LISTS, P_FAV, P_NOW, P_SEARCH, P_OFFER, P_NEWLIST };
+enum { P_LIB, P_LISTS, P_FAV, P_NOW, P_SEARCH, P_OFFER, P_NEWLIST, P_VIDEOS };
 enum { A_NONE, A_ROW, A_PLAY_TOGGLE, A_PREV, A_NEXT, A_ART, A_LIST_OPEN, A_LIST_ROW, A_FAV_ROW,
-	A_SEARCH_BOX, A_RESULT, A_OFFER_PLAY, A_OFFER_NO, A_MENU, A_MENU_CANCEL, A_NAME_BOX, A_NAME_OK, A_CONSENT, A_VERIFY };
+	A_SEARCH_BOX, A_RESULT, A_OFFER_PLAY, A_OFFER_NO, A_MENU, A_MENU_CANCEL, A_NAME_BOX, A_NAME_OK, A_CONSENT, A_VERIFY,
+	A_VIDEOS, A_VIDEO, A_RESCAN };
 
 struct track {
 	char *uri, *title, *artist, *album, *art;
@@ -65,6 +67,8 @@ static struct playlist lists[16];
 static int n_lists, open_list = -1;
 static struct rows lib_rows, fav_rows;
 static struct tracks lib_all;
+static struct tracks local_audio, local_video;
+static uint64_t local_video_rev;
 static int queue_order[256], n_order, queue_pos;
 
 static struct {
@@ -298,10 +302,13 @@ static void lib_rebuild(void) {
 	add_unique(&lib_all, &favs);
 	for (int i = 0; i < n_lists; i++) add_unique(&lib_all, &lists[i].t);
 	add_unique(&lib_all, &recent);
+	add_unique(&lib_all, &local_audio);
 	rows_build(&lib_rows, &lib_all);
 	rows_build(&fav_rows, &favs);
 	zmc_list_lock(false);
 }
+
+#include "local-media.h"
 
 /* ---- pictures ---- */
 static pthread_mutex_t art_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -414,12 +421,12 @@ static void list_thumb(cairo_t *cr, double x, double y, double size) {
 
 /* ---- engine ---- */
 static void eng_ready(int fd, void *data);
-static bool eng_connect(void) {
+static bool eng_connect(bool start) {
 	if (eng_fd >= 0 || shot) return eng_fd >= 0;
 	const char *rt = getenv("XDG_RUNTIME_DIR");
 	struct sockaddr_un a = { .sun_family = AF_UNIX };
 	snprintf(a.sun_path, sizeof(a.sun_path), "%s/zroovmusic/engine.sock", rt ? rt : "/tmp");
-	for (int attempt = 0; attempt < 2; attempt++) {
+	for (int attempt = 0; attempt <= (start ? 60 : 0); attempt++) {
 		int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 		if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
 			fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -429,6 +436,7 @@ static bool eng_connect(void) {
 			return true;
 		}
 		if (fd >= 0) close(fd);
+		if (!start) return false;
 		if (attempt == 0) {
 			pid_t pid = fork();
 			if (pid == 0) {
@@ -442,14 +450,14 @@ static bool eng_connect(void) {
 				_exit(0);
 			}
 			if (pid > 0) { int rc; while (waitpid(pid, &rc, 0) < 0 && errno == EINTR); }
-			struct timespec w = { 0, 150000000 };
-			nanosleep(&w, NULL);	/* one start, once, when the socket was not there */
 		}
+		struct timespec w = { 0, 25000000 };
+		nanosleep(&w, NULL);	/* Wait briefly for the cold daemon to bind. */
 	}
 	return false;
 }
 static void eng_send_raw(const char *line) {
-	if (!eng_connect()) {
+	if (!eng_connect(true)) {
 		snprintf(st.status, sizeof(st.status), "the player did not start");
 		return;
 	}
@@ -471,14 +479,28 @@ static void eng_cmd(const char *fmt, ...) {
 	eng_send_raw(b);
 }
 static void eng_play(const struct tracks *l, int index) {
-	char *buf = NULL; size_t n = 0;
-	FILE *f = open_memstream(&buf, &n);
-	fputs("{\"cmd\":\"play\",\"tracks\":", f);
-	put_tracks(f, l);
-	fprintf(f, ",\"index\":%d}\n", index);
-	fclose(f);
-	eng_send_raw(buf);
-	free(buf);
+	if (index < 0 || index >= l->n) return;
+	/* Keep the selected entry while fitting the engine's 64 KiB request. */
+	for (int count = l->n < 128 ? l->n : 128; count; count /= 2) {
+		int first = index > count / 4 ? index - count / 4 : 0;
+		if (first + count > l->n) first = l->n - count;
+		struct tracks block = { .v = l->v + first, .n = count };
+		char *buf = NULL;
+		size_t n = 0;
+		FILE *f = open_memstream(&buf, &n);
+		if (!f) break;
+		fputs("{\"cmd\":\"play\",\"tracks\":", f);
+		put_tracks(f, &block);
+		fprintf(f, ",\"index\":%d}\n", index - first);
+		fclose(f);
+		if (n < 65535) {
+			eng_send_raw(buf);
+			free(buf);
+			return;
+		}
+		free(buf);
+	}
+	snprintf(st.status, sizeof(st.status), "The selected track could not be queued.");
 }
 static void eng_track_cmd(const char *cmd, const struct track *t, const char *extra) {
 	char *buf = NULL; size_t n = 0;
@@ -919,7 +941,10 @@ static void menu_open(const struct track *t) {
 	n_menu = 0;
 	menu_add("play next", M_NEXT);
 	menu_add(tracks_find(&favs, t->uri) >= 0 ? "remove from favourites" : "add to favourites", M_FAV);
-	menu_add(tracks_find(&saved, t->uri) >= 0 ? "remove offline copy" : "save offline", tracks_find(&saved, t->uri) >= 0 ? M_UNSAVE : M_SAVE);
+	if (t->uri[0] != '/' && strncmp(t->uri, "file:", 5) != 0) {
+		bool offline = tracks_find(&saved, t->uri) >= 0;
+		menu_add(offline ? "remove offline copy" : "save offline", offline ? M_UNSAVE : M_SAVE);
+	}
 	for (int i = 0; i < n_lists && n_menu < MENU_MAX; i++) {
 		char s[72];
 		snprintf(s, sizeof(s), "add to %s", lists[i].name);
@@ -960,9 +985,12 @@ static double page_songs(cairo_t *cr, int page, const struct rows *rows, const s
 	char s[48];
 	snprintf(s, sizeof(s), "ALL %d SONGS", l->n);
 	section(cr, s, 674.5);
+	if (page == P_LIB)
+		zmc_button(cr, zmc.width - X(420), Y(574), X(360), "videos", A_VIDEOS, 0);
 	if (!l->n) {
 		zmc_set_rgb(cr, GREY);
-		zmc_text(cr, page == P_FAV ? "No favourites yet. Hold a song to add it." : "Nothing here yet. Search for a song, or save one for offline.",
+		zmc_text(cr, page == P_FAV ? "No favourites yet. Hold a song to add it." :
+			media_scan.running ? "Looking for music…" : "Add audio files to Music or your microSD card.",
 			FONT_REGULAR, 14, X(56), Y(760), zmc.width - X(112));
 		bar_in_page(cr, page);
 		return zmc.height;
@@ -972,6 +1000,34 @@ static double page_songs(cairo_t *cr, int page, const struct rows *rows, const s
 	double end = zmc_list(cr, Y(767), &list);
 	bar_in_page(cr, page);
 	return end + X(BAR_PX);
+}
+
+static void draw_video(cairo_t *cr, int row) {
+	const struct track *t = &local_video.v[row];
+	zmc_fg(cr);
+	zmc_text_line(cr, t->title, FONT_SEMILIGHT, 20, ZMC_MARGIN, 5, zmc.width - 2 * ZMC_MARGIN);
+	zmc_set_rgb(cr, GREY);
+	zmc_text_line(cr, t->album, FONT_REGULAR, 13, ZMC_MARGIN, 31, zmc.width - 2 * ZMC_MARGIN);
+}
+
+static bool video_hit(int r, double x, double y, struct zmc_hit *hit) {
+	*hit = (struct zmc_hit){ 0, 0, zmc.width, 56, A_VIDEO, r };
+	return true;
+}
+
+static double page_videos(cairo_t *cr) {
+	double y = zmc_header(cr, "videos");
+	y = zmc_button(cr, ZMC_MARGIN, y, 132, "refresh library", A_RESCAN, 0) + 10;
+	if (st.status[0] && zmc.page == P_VIDEOS)
+		y += zmc_text(cr, st.status, FONT_REGULAR, 14, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN) + 8;
+	if (!local_video.n) {
+		const char *hint = media_scan.running ? "Looking for videos…" :
+			"Add clips to Videos or your microSD card. Camera clips appear here too.";
+		return y + zmc_text(cr, hint, FONT_REGULAR, 15, ZMC_MARGIN, y, zmc.width - 2 * ZMC_MARGIN) + 16;
+	}
+	struct zmc_list list = { .count = local_video.n, .row_h = 56, .revision = local_video_rev,
+		.draw_row = draw_video, .row_hit = video_hit };
+	return zmc_list(cr, y, &list) + 8;
 }
 static double page_lists(cairo_t *cr) {
 	zv_pivot(cr, P_LISTS);
@@ -1175,6 +1231,7 @@ static double render(cairo_t *cr, int page) {
 	case P_NOW: h = page_now(cr); break;
 	case P_SEARCH: h = page_search(cr); break;
 	case P_OFFER: h = page_offer(cr); break;
+	case P_VIDEOS: h = page_videos(cr); break;
 	default: h = page_newlist(cr); break;
 	}
 	if (menu_up && page == zmc.page) zmc_menu(cr, zmc.height * 0.35, menu_items, n_menu, A_MENU, A_MENU_CANCEL);
@@ -1435,8 +1492,14 @@ static void run_search(void) {
 	if (!query[0]) return;
 	zmc_list_lock(true);
 	tracks_clear(&results);
+	for (int i = 0; i < lib_all.n; i++) {
+		const struct track *t = &lib_all.v[i];
+		if (strcasestr(t->title, query) || strcasestr(t->artist, query) || strcasestr(t->album, query))
+			tracks_add(&results, t);
+	}
 	result_rev++;
 	zmc_list_lock(false);
+	search_done = 0;
 	zmc_busy(true);
 	char q[400]; size_t o = 0;
 	for (const char *p = query; *p && o < sizeof(q) - 3; p++) {
@@ -1452,6 +1515,18 @@ static void run_search(void) {
 static void activate(int action, int arg) {
 	switch (action) {
 	case A_ROW: play_from(&lib_all, arg); break;
+	case A_VIDEOS: st.status[0] = 0; zmc_go(P_VIDEOS, 1); break;
+	case A_RESCAN: scan_start(); break;
+	case A_VIDEO:
+		if (arg >= 0 && arg < local_video.n) {
+			if (play_video(local_video.v[arg].uri)) {
+				if (eng_fd >= 0) eng_cmd("{\"cmd\":\"pause\"}");
+				st.status[0] = 0;
+			} else {
+				snprintf(st.status, sizeof(st.status), "This video could not be opened.");
+			}
+		}
+		break;
 	case A_FAV_ROW: play_from(&favs, arg); break;
 	case A_LIST_ROW: play_from(&lists[open_list].t, arg); break;
 	case A_LIST_OPEN: open_list = arg; zmc_turn(1); break;
@@ -1533,6 +1608,7 @@ static bool back(void) {
 	if (menu_up) { menu_close(); return true; }
 	if (zmc.page == P_LISTS && open_list >= 0) { open_list = -1; zmc_turn(-1); return true; }
 	if (zmc.page == P_OFFER) { zmc_go(P_SEARCH, -1); return true; }
+	if (zmc.page == P_VIDEOS) { zmc_go(P_LIB, -1); return true; }
 	if (zmc.page == P_SEARCH || zmc.page == P_NEWLIST) {
 		box_focus = false;
 		zmc_keyboard(false);
@@ -1543,6 +1619,8 @@ static bool back(void) {
 }
 static bool search_pending;
 static void arrived(int page) {
+	static bool scanned;
+	if (!scanned) { scanned = true; scan_start(); }
 	if (search_pending) { search_pending = false; run_search(); }
 	if (page <= P_NOW) zmc_pivot_changed();
 	if (page == P_NOW && now_stale) { now_stale = false; zmc_redraw(); }
@@ -1742,9 +1820,22 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	g_autofree char *file = NULL;
+	enum local_kind kind = LOCAL_OTHER;
+	if (argc == 2 && argv[1][0] != '-') {
+		struct stat st_file;
+		file = realpath(argv[1], NULL);
+		kind = file ? local_kind(file) : LOCAL_OTHER;
+		if (kind == LOCAL_OTHER || stat(file, &st_file) != 0 || !S_ISREG(st_file.st_mode)) return 1;
+		if (kind == LOCAL_VIDEO) {
+			if (!play_video(file)) return 1;
+			if (eng_connect(false)) eng_cmd("{\"cmd\":\"pause\"}");
+			return 0;
+		}
+	}
 	lib_load();
 	lib_rebuild();
-	eng_connect();
+	eng_connect(true);
 	if (eng_fd >= 0) { eng_cmd("{\"cmd\":\"get\"}"); eng_cmd("{\"cmd\":\"saved\"}"); }
 	int first = P_LIB;
 	if (argc == 2 && !strcmp(argv[1], "--now")) first = P_NOW;
@@ -1752,6 +1843,13 @@ int main(int argc, char **argv) {
 		snprintf(query, sizeof(query), "%s", argv[2]);
 		first = P_SEARCH;
 		search_pending = true;
+	}
+	if (file) {
+		struct tracks requested = {0};
+		add_local_track(&requested, file, kind);
+		eng_play(&requested, 0);
+		tracks_clear(&requested);
+		first = P_NOW;
 	}
 	return zmc_run(&app, first);
 }

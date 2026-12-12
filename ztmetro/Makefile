@@ -373,5 +373,13 @@ auth/ztos-polkit-agent: auth/ztos-polkit-agent.c
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags polkit-agent-1 gio-unix-2.0) -o $@ $< $(shell pkg-config --libs polkit-agent-1 gio-unix-2.0)
 
 # ZroovMusic UI; playback is zroovd (zroovmusic/engine).
-zroovmusic/ztzroovmusic: zroovmusic/ztzroovmusic.c zroovmusic/zv-icons.h $(CORE_DEPS)
+zroovmusic/ztzroovmusic: zroovmusic/ztzroovmusic.c zroovmusic/local-media.h zroovmusic/zv-icons.h store/json.c store/json.h $(CORE_DEPS)
 	$(APP_BUILD) -o $@ zroovmusic/ztzroovmusic.c store/json.c $(CORE) $(APP_LIBS) -lpthread -lm -lz
+
+.PHONY: install-zroovmusic
+install-zroovmusic: zroovmusic/ztzroovmusic
+	$(MAKE) -C zroovmusic/engine zroovd
+	install -Dm755 zroovmusic/ztzroovmusic $(DESTDIR)/usr/local/bin/ztzroovmusic
+	install -Dm755 zroovmusic/engine/zroovd $(DESTDIR)/usr/local/bin/zroovd
+	install -Dm644 zroovmusic/ztzroovmusic.desktop $(DESTDIR)/usr/local/share/applications/ztzroovmusic.desktop
+	install -Dm644 zroovmusic/ztzroovmusic.svg $(DESTDIR)/usr/local/share/icons/hicolor/scalable/apps/ztzroovmusic.svg

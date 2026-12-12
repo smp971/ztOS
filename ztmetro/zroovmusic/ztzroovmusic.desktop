@@ -1,8 +1,9 @@
 [Desktop Entry]
 Name=ZroovMusic
-Comment=Music: library, playlists, search, offline
-Exec=ztzroovmusic
+Comment=Play music and browse videos
+Exec=ztzroovmusic %f
 Terminal=false
 Type=Application
 Icon=ztzroovmusic
-Categories=AudioVideo;Audio;Player;
+Categories=AudioVideo;Audio;Video;Player;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/wav;audio/x-wav;audio/mp4;audio/aac;audio/x-ms-wma;audio/x-aiff;video/mp4;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;video/3gpp;video/mpeg;

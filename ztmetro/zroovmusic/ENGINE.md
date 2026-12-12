@@ -1,5 +1,16 @@
 # ZroovMusic engine
 
+The ztMETRO player looks for music and video in the user's Music and Videos
+folders, on `/media/sdcard`, and in `~/Pictures/ztCamera`. From the library,
+open **videos** to browse clips and refresh the scan after adding files.
+Music uses the player's now-playing view, queue and system media controls.
+Videos open in an mpv window. Files can open supported audio and video
+through the ZroovMusic desktop entry.
+
+On a system with the ztMETRO SDK and mpv development libraries, build the
+local player with `make -C ztmetro install-zroovmusic`. Add `DESTDIR` to
+stage the binaries, launcher and icon for packaging.
+
 `zroovd` is the playback engine: one small C process on a `poll()` loop, with no
 timers while nothing plays and no threads of its own. The UI talks to it over a
 socket. Sources (YouTube, local cache, torrents) are separate helper programs, so
