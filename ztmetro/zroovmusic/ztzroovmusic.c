@@ -3,9 +3,8 @@
  * ztzroovmusic: ZroovMusic, for ztMETRO.
  *
  * The screens come from the "music" row of ZTmockups.svg. Its frames are 1440 x
- * 2960 pixels, so every number here is the mock's pixels: X() and Y() turn them
- * into points. Y() measures up from the bottom of the window, because the mock's
- * status bar is 107 px and the shell's window starts lower.
+ * 2960 pixels. Convert those measurements to points, keeping the library
+ * anchored to the top and the playback controls near the bottom.
  *
  * Playback is zroovd's (ENGINE.md), reached over a socket; nothing here blocks
  * on it. Pages are drawn once and then only moved. What changes while music
@@ -98,15 +97,25 @@ static int menu_kind[MENU_MAX], n_menu;
 static bool menu_up;
 static double seek_preview = -1;
 
-/* ---- pixels of the mock to points ---- */
+/* ---- dimensions and positions ---- */
 static double X(double px) { return px / 4.0; }
-static double Y(double px) { return zmc.height - (2800.0 - px) / 4.0; }
+static double Y(double px) { return X(px - 144.0); }
+static double content_width(void) { return fmax(1.0, zmc.width - 2 * X(56)); }
+static double H(double px) { return X(56) + (px - 56) * content_width() / 1328.0; }
+static double playing_y(double px) {
+	double blend = fmax(0.0, fmin(1.0, (px - 406.0) / (1920.0 - 406.0)));
+	return Y(px) + (zmc.height - Y(2800)) * blend;
+}
+
 /* Text is placed by its baseline, as the mock's outlines measure: Segoe's line
  * starts 1.079 em over the baseline. */
 static void text_at(cairo_t *cr, const char *s, const char *font, double size, double x_px, double base_px,
 		double max_px, uint32_t color) {
+	double x = H(x_px);
+	double right = zmc.width - X(56);
+	if (max_px > 0) right = fmin(right, H(x_px + max_px));
 	zmc_set_rgb(cr, color);
-	zmc_text_line(cr, s, font, size, X(x_px), Y(base_px) - 1.079 * size, max_px > 0 ? X(max_px) : zmc.width);
+	zmc_text_line(cr, s, font, size, x, playing_y(base_px) - 1.079 * size, fmax(1.0, right - x));
 }
 static bool dots(void) { return zmc.style == ZMC_STYLE_DOTMATRIX; }
 static uint32_t accent(void) {
@@ -585,29 +594,29 @@ static void bar_paint(cairo_t *cr, int page) {
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	for (int i = 0; i < 3; i++) {
 		cairo_new_sub_path(cr);
-		cairo_arc(cr, X(1316.5 + 30 * i), X(35.5), X(7.5), 0, 2 * M_PI);
+		cairo_arc(cr, zmc.width - X(123.5 - 30 * i), X(35.5), X(7.5), 0, 2 * M_PI);
 		cairo_fill(cr);
 	}
 	double top = X(35 + 73);
 	if (page == P_NOW) {
 		uint32_t a = accent();
 		bool rep = strcmp(st.repeat, "off") != 0;
-		ring(cr, X(402), top, 146, 10, is_fav() ? a : GREY);
+		ring(cr, H(402), top, 146, 10, is_fav() ? a : GREY);
 		zmc_set_rgb(cr, is_fav() ? a : GREY);
-		ICON(cr, zv_heart, X(402), top);
-		ring(cr, X(720), top, 146, 10, rep ? a : GREY);
+		ICON(cr, zv_heart, H(402), top);
+		ring(cr, H(720), top, 146, 10, rep ? a : GREY);
 		zmc_set_rgb(cr, rep ? a : GREY);
-		ICON(cr, zv_repeat, X(720), top);
+		ICON(cr, zv_repeat, H(720), top);
 		if (!strcmp(st.repeat, "one")) {
-			zmc_text_centred(cr, "1", FONT_SEMIBOLD, 8, X(720), top - 7);
+			zmc_text_centred(cr, "1", FONT_SEMIBOLD, 8, H(720), top - 7);
 		}
-		ring(cr, X(1038), top, 146, 10, st.shuffle ? a : GREY);
+		ring(cr, H(1038), top, 146, 10, st.shuffle ? a : GREY);
 		zmc_set_rgb(cr, st.shuffle ? a : GREY);
-		ICON(cr, zv_shuffle, X(1038), top);
+		ICON(cr, zv_shuffle, H(1038), top);
 		if (bar_only) return;
-		label(cr, "favourite", X(402), 268);
-		label(cr, !strcmp(st.repeat, "one") ? "repeat one" : !strcmp(st.repeat, "all") ? "repeat all" : "repeat", X(720), 268);
-		label(cr, "shuffle", X(1038), 268);
+		label(cr, "favourite", H(402), 268);
+		label(cr, !strcmp(st.repeat, "one") ? "repeat one" : !strcmp(st.repeat, "all") ? "repeat all" : "repeat", H(720), 268);
+		label(cr, "shuffle", H(1038), 268);
 		zmc_set_rgb(cr, 0xFFFFFF);
 		zmc_text(cr, "queue", FONT_SEMILIGHT, 25, X(56), X(392 + 75 - 16) - 1.079 * 25 - X(0), 0);
 		const char *from = st.has_track && st.track.album[0] ? st.track.album : "default playlist";
@@ -630,20 +639,20 @@ static void bar_paint(cairo_t *cr, int page) {
 		}
 	} else {
 		if (page == P_LISTS) {
-			ring(cr, X(561), top, 146, 10, 0xFFFFFF);
+			ring(cr, H(561), top, 146, 10, 0xFFFFFF);
 			cairo_set_source_rgb(cr, 1, 1, 1);
-			ICON(cr, zv_plist, X(561), top);
-			ICON(cr, zv_plus, X(561), top);
-			ring(cr, X(879), top, 146, 10, 0xFFFFFF);
-			search_glyph(cr, X(879), top);
+			ICON(cr, zv_plist, H(561), top);
+			ICON(cr, zv_plus, H(561), top);
+			ring(cr, H(879), top, 146, 10, 0xFFFFFF);
+			search_glyph(cr, H(879), top);
 			if (bar_only) return;
-			label(cr, "new", X(561), 268);
-			label(cr, "search", X(879), 268);
+			label(cr, "new", H(561), 268);
+			label(cr, "search", H(879), 268);
 		} else {
-			ring(cr, X(720), top, 146, 10, 0xFFFFFF);
-			search_glyph(cr, X(720), top);
+			ring(cr, H(720), top, 146, 10, 0xFFFFFF);
+			search_glyph(cr, H(720), top);
 			if (bar_only) return;
-			label(cr, "search", X(720), 268);
+			label(cr, "search", H(720), 268);
 		}
 		for (int i = 0; i < 4; i++) {
 			bool here = i == 3;	/* as the mock: the way back to the player stands out */
@@ -661,7 +670,8 @@ static void bar_refresh(void) {
 	int rows = n_order < MAX_QUEUE_ROWS ? n_order : MAX_QUEUE_ROWS;
 	double h = whole ? X(PANEL_PX) + 8 + rows * X(ROW_PX) : X(BAR_PX);
 	int want_h = (int)ceil(h * s);
-	if (bar_surf && cairo_image_surface_get_height(bar_surf) != want_h) {
+	if (bar_surf && (cairo_image_surface_get_width(bar_surf) != zmc.width * s ||
+			cairo_image_surface_get_height(bar_surf) != want_h)) {
 		cairo_surface_destroy(bar_surf);
 		bar_surf = NULL;
 	}
@@ -736,14 +746,14 @@ static void fmt_time(char *o, size_t n, double sec) {
 	int s = (int)(sec < 0 ? 0 : sec);
 	snprintf(o, n, "%d:%02d", s / 60, s % 60);
 }
-static double track_y(void) { return plain_layout || dots() ? Y(1938) : Y(1937); }
-static double controls_y(void) { return plain_layout || dots() ? Y(2254) : Y(2264); }
+static double track_y(void) { return playing_y(1938); }
+static double controls_y(void) { return playing_y(2258); }
 
 static void now_overlay(void) {
 	atlas_build();
 	double dur = st.duration > 0 ? st.duration : 1, f = position() / dur;
 	f = f < 0 ? 0 : f > 1 ? 1 : f;
-	double x0 = X(56), w = X(1328), y = track_y(), hx = x0 + w * f;
+	double x0 = X(56), w = content_width(), y = track_y(), hx = x0 + w * f;
 	uint32_t a = accent();
 	if (dots()) {
 		double pitch = 5;
@@ -762,11 +772,11 @@ static void now_overlay(void) {
 	double ty = track_y() - X(127) - 2;
 	time_draw(t, X(56), ty);
 	fmt_time(t, sizeof(t), st.duration);
-	time_draw(t, X(1384) - time_width(t), ty);
+	time_draw(t, H(1384) - time_width(t), ty);
 	bool playing = !strcmp(st.state, "playing") || !strcmp(st.state, "buffering") || !strcmp(st.state, "resolving");
 	double cy = controls_y();
-	if (playing) quad_at(atlas, 1, (ATLAS_MARK_X + 30) * ATLAS_S, 4 * ATLAS_S, X(72) * ATLAS_S, X(86.6) * ATLAS_S, X(720) - X(36), cy - X(43.3), X(72), X(86.6));
-	else quad_at(atlas, 1, ATLAS_MARK_X * ATLAS_S, 4 * ATLAS_S, X(75) * ATLAS_S, X(86.6) * ATLAS_S, X(732.5) - X(37.5), cy - X(43.3), X(75), X(86.6));
+	if (playing) quad_at(atlas, 1, (ATLAS_MARK_X + 30) * ATLAS_S, 4 * ATLAS_S, X(72) * ATLAS_S, X(86.6) * ATLAS_S, H(720) - X(36), cy - X(43.3), X(72), X(86.6));
+	else quad_at(atlas, 1, ATLAS_MARK_X * ATLAS_S, 4 * ATLAS_S, X(75) * ATLAS_S, X(86.6) * ATLAS_S, H(720) - X(25), cy - X(43.3), X(75), X(86.6));
 }
 static void overlay(int page) {
 	if (shot) return;
@@ -832,7 +842,7 @@ static double zv_pivot(cairo_t *cr, int page) {
 	int cur = page;
 	const char *t = tab_names[cur], *next = tab_names[(cur + 1) % 4], *after = tab_names[(cur + 2) % 4];
 	const char *prev = tab_names[(cur + 3) % 4];
-	double tx = X(tab_x_px[cur]), w = zmc_text_width(t, FONT_SEMILIGHT, 47.5);
+	double tx = H(tab_x_px[cur]), w = zmc_text_width(t, FONT_SEMILIGHT, 47.5);
 	double base = Y(406) - 1.079 * 47.5;
 	zmc_set_rgb(cr, 0xFFFFFF);
 	zmc_text(cr, "ZROOVMUSIC", FONT_SEMIBOLD, 13.5, X(56), Y(226.6) - 1.079 * 13.5, 0);
@@ -849,7 +859,7 @@ static double zv_pivot(cairo_t *cr, int page) {
 	zmc_set_rgb(cr, GREY);
 	zmc_text(cr, next, FONT_SEMILIGHT, 47.5, nx, base, 0);
 	zmc_text(cr, after, FONT_SEMILIGHT, 47.5, nx + zmc_text_width(next, FONT_SEMILIGHT, 47.5) + TITLE_GAP, base, 0);
-	zmc_add_hit(nx, 0, zmc.width - nx, 90, ZMC_ACT_PIVOT, (cur + 1) % 4);
+	if (nx < zmc.width) zmc_add_hit(nx, 0, zmc.width - nx, 90, ZMC_ACT_PIVOT, (cur + 1) % 4);
 	zmc.pivot_set = true;
 	zmc.pivot_page = (cur + 1) % 4;
 	zmc.pivot_next_dx = nx;
@@ -1075,22 +1085,26 @@ static double page_lists(cairo_t *cr) {
 }
 static void page_controls(cairo_t *cr) {
 	double cy = controls_y();
-	ring(cr, X(720), cy, 228, 12, 0xFFFFFF);
-	ring(cr, X(402), cy, 168, 12, 0xFFFFFF);
-	ring(cr, X(1038), cy, 168, 12, 0xFFFFFF);
+	double previous = H(402), play = H(720), next = H(1038);
+	ring(cr, play, cy, 228, 12, 0xFFFFFF);
+	ring(cr, previous, cy, 168, 12, 0xFFFFFF);
+	ring(cr, next, cy, 168, 12, 0xFFFFFF);
 	cairo_set_source_rgb(cr, 1, 1, 1);
-	/* previous: bar at 366, triangle pointing left; next the mirror */
-	cairo_rectangle(cr, X(366), cy - X(32), X(12), X(64));
+	cairo_rectangle(cr, previous - X(36), cy - X(32), X(12), X(64));
 	cairo_fill(cr);
-	cairo_move_to(cr, X(382), cy); cairo_line_to(cr, X(430), cy - X(27.7)); cairo_line_to(cr, X(430), cy + X(27.7));
+	cairo_move_to(cr, previous - X(20), cy);
+	cairo_line_to(cr, previous + X(28), cy - X(27.7));
+	cairo_line_to(cr, previous + X(28), cy + X(27.7));
 	cairo_close_path(cr); cairo_fill(cr);
-	cairo_rectangle(cr, X(1062), cy - X(32), X(12), X(64));
+	cairo_rectangle(cr, next + X(24), cy - X(32), X(12), X(64));
 	cairo_fill(cr);
-	cairo_move_to(cr, X(1058), cy); cairo_line_to(cr, X(1010), cy - X(27.7)); cairo_line_to(cr, X(1010), cy + X(27.7));
+	cairo_move_to(cr, next + X(20), cy);
+	cairo_line_to(cr, next - X(28), cy - X(27.7));
+	cairo_line_to(cr, next - X(28), cy + X(27.7));
 	cairo_close_path(cr); cairo_fill(cr);
-	zmc_add_hit(X(606), cy - X(114), X(228), X(228), A_PLAY_TOGGLE, 0);
-	zmc_add_hit(X(318), cy - X(84), X(168), X(168), A_PREV, 0);
-	zmc_add_hit(X(954), cy - X(84), X(168), X(168), A_NEXT, 0);
+	zmc_add_hit(play - X(114), cy - X(114), X(228), X(228), A_PLAY_TOGGLE, 0);
+	zmc_add_hit(previous - X(84), cy - X(84), X(168), X(168), A_PREV, 0);
+	zmc_add_hit(next - X(84), cy - X(84), X(168), X(168), A_NEXT, 0);
 }
 static void paint_shot_now(cairo_t *cr);
 static double page_now(cairo_t *cr) {
@@ -1100,20 +1114,21 @@ static double page_now(cairo_t *cr) {
 	const char *from = st.has_track && st.track.album[0] ? st.track.album : "default playlist";
 	cairo_surface_t *big = st.has_track ? art_get(st.track.art, 640) : NULL;
 	if (!plain && big) {
-		/* the picture 2693 px across from the status bar down, at 60 % black */
-		/* scaled and darkened once a track: this page is drawn again for each
-		 * slide of the tabs, and that must not cost a scale of the picture */
+		/* Cache the darkened cover for this track and window size. */
 		static cairo_surface_t *bg;
-		static const void *bg_for;
-		if (bg_for != big || !bg) {
-			if (bg) cairo_surface_destroy(bg);
-			int bs = zmc.scale > 0 ? zmc.scale : 4;
+		static cairo_surface_t *bg_for;
+		int bs = zmc.scale > 0 ? zmc.scale : 4;
+		if (!bg || bg_for != big || cairo_image_surface_get_width(bg) != zmc.width * bs ||
+				cairo_image_surface_get_height(bg) != zmc.height * bs) {
+			cairo_surface_destroy(bg);
+			cairo_surface_destroy(bg_for);
 			bg = cairo_image_surface_create(CAIRO_FORMAT_RGB24, zmc.width * bs, zmc.height * bs);
 			cairo_t *b = cairo_create(bg);
 			cairo_scale(b, bs, bs);
 			cairo_save(b);
-			double k = X(2693) / 640.0;
-			cairo_translate(b, 0, Y(107));
+			double w = cairo_image_surface_get_width(big), h = cairo_image_surface_get_height(big);
+			double k = fmax(zmc.width / w, zmc.height / h);
+			cairo_translate(b, (zmc.width - w * k) / 2, (zmc.height - h * k) / 2);
 			cairo_scale(b, k, k);
 			cairo_set_source_surface(b, big, 0, 0);
 			cairo_paint(b);
@@ -1121,10 +1136,10 @@ static double page_now(cairo_t *cr) {
 			cairo_set_source_rgba(b, 0, 0, 0, 0.6);
 			cairo_paint(b);
 			cairo_destroy(b);
-			bg_for = big;
+			bg_for = cairo_surface_reference(big);
 		}
 		cairo_save(cr);
-		double up = 1.0 / (zmc.scale > 0 ? zmc.scale : 4);
+		double up = 1.0 / bs;
 		cairo_scale(cr, up, up);
 		cairo_set_source_surface(cr, bg, 0, 0);
 		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_FAST);
@@ -1133,17 +1148,24 @@ static double page_now(cairo_t *cr) {
 	}
 	zv_pivot(cr, P_NOW);
 	if (plain) {
-		if (big) zmc_picture(cr, big, X(287), Y(560), X(864));
-		else if (st.has_track) note_glyph(cr, X(287), Y(560), X(864));
-		zmc_add_hit(X(287), Y(560), X(864), X(864), A_ART, 0);
+		double cover_y = playing_y(560);
+		double cover = fmin(content_width(), fmax(0.0, playing_y(1590) - cover_y - 41));
+		double cover_x = (zmc.width - cover) / 2;
+		if (cover > 0 && st.has_track) {
+			if (big) zmc_picture(cr, big, cover_x, cover_y, cover);
+			else note_glyph(cr, cover_x, cover_y, cover);
+			zmc_add_hit(cover_x, cover_y, cover, cover, A_ART, 0);
+		}
 		text_at(cr, title, FONT_SEMILIGHT, 25, 56, 1590, 1328, 0xFFFFFF);
-		text_at(cr, artist, FONT_REGULAR, 13.4, 56, 1673, 800, GREY);
-		double fw = zmc_text_width(from, FONT_SEMILIGHT, 16.5);
-		text_at(cr, from, FONT_SEMILIGHT, 16.5, 1384 - fw * 4, 1680, 0, GREY);
+		text_at(cr, artist, FONT_REGULAR, 13.4, 56, 1673, 665, GREY);
+		double fw = fmin(content_width() * 0.46, zmc_text_width(from, FONT_SEMILIGHT, 16.5));
+		zmc_set_rgb(cr, GREY);
+		zmc_text_line(cr, from, FONT_SEMILIGHT, 16.5, H(1384) - fw, playing_y(1680) - 1.079 * 16.5, fw);
 	} else {
-		if (big) zmc_picture(cr, big, X(56), Y(1275), X(420));
-		else if (st.has_track) note_glyph(cr, X(56), Y(1275), X(420));
-		zmc_add_hit(X(56), Y(1275), X(420), X(420), A_ART, 0);
+		if (big) zmc_picture(cr, big, X(56), playing_y(1275), X(420));
+		else if (st.has_track) note_glyph(cr, X(56), playing_y(1275), X(420));
+		if (st.has_track)
+			zmc_add_hit(X(56), playing_y(1275), X(420), X(420), A_ART, 0);
 		text_at(cr, from, FONT_SEMILIGHT, 16.5, 504, 1460, 880, GREY);
 		text_at(cr, title, FONT_SEMILIGHT, 25, 504, 1587, 880, 0xFFFFFF);
 		text_at(cr, artist, FONT_REGULAR, 13.4, 504, 1670, 880, GREY);
@@ -1158,7 +1180,7 @@ static double page_now(cairo_t *cr) {
 		/* (its dots are the overlay's) */
 	} else {
 		zmc_set_rgb(cr, GREY);
-		cairo_rectangle(cr, X(56), track_y(), X(1328), X(14));
+		cairo_rectangle(cr, X(56), track_y(), content_width(), X(14));
 		cairo_fill(cr);
 	}
 	page_controls(cr);
@@ -1636,35 +1658,34 @@ static double t_x0, t_y0, t_scroll0;
 static bool t_moved;
 static double panel_top(void) { return zmc.height - X(BAR_PX) - bar_open * (X(PANEL_PX) - X(BAR_PX)); }
 static void seek_from(double x) {
-	double f = (x - X(56)) / X(1328);
+	double f = (x - X(56)) / content_width();
 	f = f < 0 ? 0 : f > 1 ? 1 : f;
 	seek_preview = f * st.duration;
 	zmc_present();
 }
 static void bar_tap(double x, double y) {
 	double ry = (y - panel_top()) * 4;	/* mock pixels from the panel's top */
-	double px = x * 4;
-	if (ry < 215 && px > 1260) { bar_set(bar_to < 0.5); return; }
+	if (ry < BAR_PX && x > zmc.width - X(180)) { bar_set(bar_to < 0.5); return; }
 	int page = zmc.page;
 	if (ry < 300) {
 		if (page == P_NOW) {
-			if (fabs(px - 402) < 110) {
+			if (fabs(x - H(402)) < X(110)) {
 				if (st.has_track) {
 					int f = tracks_find(&favs, st.track.uri);
 					if (f >= 0) tracks_del(&favs, f); else tracks_add(&favs, &st.track);
 					lib_save(); lib_rebuild(); bar_invalidate();
 				}
-			} else if (fabs(px - 720) < 110) {
+			} else if (fabs(x - H(720)) < X(110)) {
 				const char *n = !strcmp(st.repeat, "off") ? "all" : !strcmp(st.repeat, "all") ? "one" : "off";
 				eng_cmd("{\"cmd\":\"repeat\",\"mode\":\"%s\"}", n);
-			} else if (fabs(px - 1038) < 110) {
+			} else if (fabs(x - H(1038)) < X(110)) {
 				eng_cmd("{\"cmd\":\"shuffle\",\"on\":%s}", st.shuffle ? "false" : "true");
 			}
 			zmc_haptic("tap");
-		} else if (page == P_LISTS && fabs(px - 561) < 110) {
+		} else if (page == P_LISTS && fabs(x - H(561)) < X(110)) {
 			bar_open = bar_to = 0;
 			zmc_go(P_NEWLIST, 1);
-		} else if (fabs(px - (page == P_LISTS ? 879 : 720)) < 110) {
+		} else if (fabs(x - H(page == P_LISTS ? 879 : 720)) < X(110)) {
 			bar_open = bar_to = 0;
 			zmc_go(P_SEARCH, 1);
 		}
@@ -1766,24 +1787,30 @@ static void shot_data(void) {
 }
 static void paint_shot_now(cairo_t *cr) {
 	char s[16];
-	double f = st.pos / st.duration, x = X(56) + X(1328) * f, y = track_y();
+	double f = st.pos / st.duration, x = X(56) + content_width() * f, y = track_y();
 	zmc_set_rgb(cr, accent());
-	cairo_rectangle(cr, X(56), y, X(1328) * f, X(14)); cairo_fill(cr);
+	cairo_rectangle(cr, X(56), y, content_width() * f, X(14)); cairo_fill(cr);
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_rectangle(cr, x - X(28), y - X(27), X(32), X(68)); cairo_fill(cr);
 	fmt_time(s, sizeof(s), st.pos);
 	zmc_text(cr, s, FONT_REGULAR, 13.3, X(56), y - X(127), 0);
 	fmt_time(s, sizeof(s), st.duration);
-	zmc_text(cr, s, FONT_REGULAR, 13.3, X(1384) - zmc_text_width(s, FONT_REGULAR, 13.3), y - X(127), 0);
+	zmc_text(cr, s, FONT_REGULAR, 13.3, H(1384) - zmc_text_width(s, FONT_REGULAR, 13.3), y - X(127), 0);
 	double cy = controls_y();
-	cairo_move_to(cr, X(695), cy - X(43.3)); cairo_line_to(cr, X(770), cy); cairo_line_to(cr, X(695), cy + X(43.3));
+	cairo_move_to(cr, H(720) - X(25), cy - X(43.3));
+	cairo_line_to(cr, H(720) + X(50), cy);
+	cairo_line_to(cr, H(720) - X(25), cy + X(43.3));
 	cairo_close_path(cr); cairo_fill(cr);
+}
+
+static void resized(void) {
+	bar_stale = true;
 }
 
 static const struct zmc_app app = {
 	.app_id = "ztzroovmusic", .title = "ZroovMusic", .caps = "ZROOVMUSIC",
 	.render = render, .activate = activate, .back = back, .arrived = arrived, .hold = hold,
-	.text = typed, .overlay = overlay, .touch = touch,
+	.text = typed, .overlay = overlay, .touch = touch, .resized = resized,
 };
 
 static void set_crown_render_scale(void) {
@@ -1803,7 +1830,8 @@ int main(int argc, char **argv) {
 	if (argc >= 4 && !strcmp(argv[1], "--shot")) {
 		/* --shot PAGE OUT [panel] [plain] */
 		shot = true;
-		zmc.width = 360;
+		zmc.width = getenv("ZV_WIDTH") ? atoi(getenv("ZV_WIDTH")) : 360;
+		if (zmc.width < 240 || zmc.width > 1000) return 2;
 		zmc.scale = 4;
 		zmc.page = atoi(argv[2]);
 		bool panel = false;
@@ -1823,9 +1851,10 @@ int main(int argc, char **argv) {
 		cairo_surface_t *s = cairo_image_surface_create_from_png(tmp);
 		cairo_t *cr = cairo_create(s);
 		cairo_scale(cr, 4, 4);
-		cairo_rectangle(cr, 0, Y(1542), zmc.width, X(PANEL_PX));
+		double panel_y = zmc.height - X(PANEL_PX);
+		cairo_rectangle(cr, 0, panel_y, zmc.width, X(PANEL_PX));
 		cairo_clip(cr);
-		cairo_translate(cr, 0, Y(1542));
+		cairo_translate(cr, 0, panel_y);
 		bar_paint(cr, zmc.page);
 		cairo_destroy(cr);
 		cairo_surface_write_to_png(s, argv[3]);
