@@ -23,6 +23,11 @@ It uses Panfrost to develop the Bayer frames, with contrast autofocus on
 both cameras. Rear variable aperture,
 the telephoto sensor and the iris camera remain experimental.
 
+Video mode saves silent H.264 MP4 clips in `~/Pictures/ztCamera` when FFmpeg
+with `libx264` is installed. It records from the current preview, scales the
+long edge to at most 720 pixels and stops after two minutes. Open the MP4
+from Files. Photo capture continues to save PNGs at the sensor's still resolution.
+
 Build with `BUILD_CROWN_CAMERA=1` in `media/build.sh` using the flashed
 kernel's own build inputs and exports. When extending a matched Note9 kit,
 point `CROWN_CAMERA_MODULE_DIR` at the directory containing `mc.ko`,

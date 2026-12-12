@@ -63,6 +63,9 @@ struct webview {
 	bool logged;
 	unsigned refs;
 	double doc_y, doc_max;	/* the page's scroll position and range, as its script reports them */
+	unsigned gesture;
+	bool root_gesture;
+	bool page_video;
 	double overscroll;	/* points the page is pulled past its top (+) or bottom (-) */
 	float bg_r, bg_g, bg_b;	/* the page's background, shown where it is pulled away */
 	bool destroying;
@@ -109,8 +112,9 @@ static const char scroll_script[] =
 	"var r=document.scrollingElement||document.documentElement;"
 	"var m=Math.max(0,r.scrollHeight-innerHeight);"
 	"var b=getComputedStyle(document.body||r).backgroundColor;"
-	"var k=scrollY+','+m+','+b+','+v;if(k===last)return;last=k;"
-	"window.webkit.messageHandlers.ztscroll.postMessage([scrollY,m,b,v]);}catch(e){}}"
+	"var video=!!document.querySelector('video');"
+	"var k=scrollY+','+m+','+b+','+v+','+video;if(k===last)return;last=k;"
+	"window.webkit.messageHandlers.ztscroll.postMessage([scrollY,m,b,v,video]);}catch(e){}}"
 	"function c(){v++;s();}"	/* the page changed: the picture of it is out of date */
 	"addEventListener('scroll',s,{passive:true});addEventListener('resize',s);"
 	"addEventListener('load',c,true);document.addEventListener('DOMContentLoaded',function(){"
@@ -213,7 +217,7 @@ static gboolean snap_take(gpointer data) {
 	}
 	/* a page too long for a picture of bounded size scrolls live */
 	double bytes = (double)wv->w * wv->scale * 4.0 * (wv->doc_max + wv->h) * wv->scale;
-	if (wv->doc_max <= 0 || bytes > SNAP_MAX_PX) {
+	if (wv->page_video || wv->doc_max <= 0 || bytes > SNAP_MAX_PX) {
 		snap_forget(wv);
 		wv->snap_dirty = false;
 		return G_SOURCE_REMOVE;
@@ -243,6 +247,9 @@ static void scroll_message(WebKitUserContentManager *ucm, JSCValue *value, gpoin
 	JSCValue *max = jsc_value_object_get_property_at_index(value, 1);
 	JSCValue *bg = jsc_value_object_get_property_at_index(value, 2);
 	JSCValue *version = jsc_value_object_get_property_at_index(value, 3);
+	JSCValue *video = jsc_value_object_get_property_at_index(value, 4);
+	wv->page_video = jsc_value_to_boolean(video);
+	g_object_unref(video);
 	double old_max = wv->doc_max;
 	int changes = jsc_value_to_int32(version);
 	wv->doc_y = jsc_value_to_double(y);
@@ -1236,6 +1243,7 @@ static void load_changed(WebKitWebView *web, WebKitLoadEvent ev, gpointer u) {
 	struct webview *wv = u;
 	if (ev == WEBKIT_LOAD_STARTED) {
 		wv->doc_y = wv->doc_max = wv->overscroll = 0;
+		wv->page_video = false;
 		snap_forget(wv);
 		wv->snap_mode = wv->live_waiting = false;
 		wv->fade_us = 0;
@@ -1783,6 +1791,54 @@ void webview_pan(struct webview *wv, double dy, double x, double y, bool stop) {
 	if (getenv("ZTB_DEBUG")) fprintf(stderr, "superscan: pan %.1f%s\n", dy, stop ? " stop" : "");
 }
 
+struct scroll_target {
+	struct webview *wv;
+	unsigned gesture;
+};
+
+static void scroll_target_ready(GObject *source, GAsyncResult *result, gpointer data) {
+	struct scroll_target *target = data;
+	struct webview *wv = target->wv;
+	JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, NULL);
+	if (!wv->destroying && target->gesture == wv->gesture && value) {
+		wv->root_gesture = jsc_value_is_boolean(value) && jsc_value_to_boolean(value);
+	}
+	g_clear_object(&value);
+	webview_unref(wv);
+	g_free(target);
+}
+
+void webview_check_scroll_target(struct webview *wv, int x, int y) {
+	wv->root_gesture = false;
+	wv->gesture++;
+	if (!wv->web || wv->doc_max <= 0.5) return;
+
+	/* Only take over confirmed document scrolling. Dialogs, nested scrollers,
+	 * frames and custom touch surfaces keep their WebKit gesture. */
+	g_autofree char *script = g_strdup_printf(
+		"(()=>{const root=document.scrollingElement;"
+		"if(!root||visualViewport?.scale!==1)return false;"
+		"const locked=e=>e&&/^(hidden|clip)$/.test(getComputedStyle(e).overflowY);"
+		"if(locked(root)||locked(document.body))return false;"
+		"let e=document.elementFromPoint(%d,%d);"
+		"for(;e&&e!==root;e=e.parentElement){"
+		"const s=getComputedStyle(e);"
+		"if(e.shadowRoot||e.localName.includes('-')||"
+		"/^(iframe|frame|select|video|canvas|dialog)$/.test(e.localName)||"
+		"e.getAttribute('role')==='dialog'||s.position==='fixed'||s.touchAction!=='auto'||"
+		"(/^(auto|scroll|overlay)$/.test(s.overflowY)&&e.scrollHeight>e.clientHeight+1))"
+		"return false;}return e===root;})()", x, y);
+	struct scroll_target *target = g_new(struct scroll_target, 1);
+	*target = (struct scroll_target){wv, wv->gesture};
+	wv->refs++;
+	webkit_web_view_evaluate_javascript(wv->web, script, -1, "ztos-scroll",
+		NULL, NULL, scroll_target_ready, target);
+}
+
+bool webview_root_scroll_target(struct webview *wv) {
+	return wv && wv->root_gesture;
+}
+
 /* one key press and release; keycodes are evdev + 8, as XKB counts them */
 static void key_tap(struct webview *wv, guint keycode, guint keyval) {
 	guint32 t = (guint32)(g_get_monotonic_time() / 1000);
@@ -1811,7 +1867,8 @@ double webview_scroll_max(struct webview *wv) { return wv ? wv->doc_max : 0; }
 void webview_overscroll(struct webview *wv, double points) { if (wv) wv->overscroll = points; }
 
 bool webview_snap_ready(struct webview *wv) {
-	return wv && wv->snap && wv->doc_max > 0 && fabs(wv->snap_h - (wv->doc_max + wv->h)) < 4;
+	return wv && !wv->page_video && wv->snap && wv->doc_max > 0 &&
+		fabs(wv->snap_h - (wv->doc_max + wv->h)) < 4;
 }
 
 void webview_snap_begin(struct webview *wv, double position) {

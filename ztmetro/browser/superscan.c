@@ -371,6 +371,7 @@ static struct {
 	bool down, pulling, springing, webkit;	/* webkit: WebKit has the finger */
 	int id, dir;			/* the pull: +1 past the top, -1 past the bottom */
 	double down_y, last_fwd_y, anchor_y;	/* where it came down; where WebKit last saw it; where the pull began */
+	bool scroll_target_chosen, native_scroll;
 	double shown, spring_from;	/* the pull on screen now; where a spring-back starts */
 	gint64 spring_us, boost_us;
 	/* scrolling the page's picture (webview_snap_*): Superscan's own position
@@ -1541,6 +1542,8 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		if (S.pan_fling) {	/* a finger on a panning page stops it there */
 			pan_end(tab()->view);
 		}
+		S.scroll_target_chosen = false;
+		S.native_scroll = false;
 		if (S.flinging) {	/* a finger on a flinging page stops it there, as on iOS */
 			S.flinging = false;
 			S.down = true;
@@ -1576,7 +1579,10 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		S.vel = 0;
 		S.move_us = g_get_monotonic_time();
 		S.webkit = !S.pulling;
-		if (S.webkit) webview_touch_down(tab()->view, id, x - cx, y - cy, time);
+		if (S.webkit) {
+			webview_check_scroll_target(tab()->view, (int)(x - cx), (int)(y - cy));
+			webview_touch_down(tab()->view, id, x - cx, y - cy, time);
+		}
 		return true;
 	}
 	if (B.n_tabs == 0 || !tab()->view) {
@@ -1590,6 +1596,15 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		}
 		double py = y - cy;
 		boost(1500);
+		if (S.webkit && !S.scroll_target_chosen && fabs(py - S.down_y) > 8) {
+			S.scroll_target_chosen = true;
+			S.native_scroll = !webview_root_scroll_target(view);
+		}
+		if (S.native_scroll) {
+			webview_touch_motion(view, id, x - cx, py, time);
+			S.last_fwd_y = py;
+			return true;
+		}
 		if (!S.snap && !S.pulling && S.webkit && fabs(py - S.down_y) > 8 && webview_snap_ready(view)) {
 			/* a drag: from here the picture moves, not WebKit */
 			webview_touch_cancel(view);

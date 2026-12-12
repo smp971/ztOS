@@ -168,10 +168,9 @@ static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	/* (the app's name only: a title can be a person's) */
 	fprintf(stderr, "ztnotifyd: a notification from %s\n", a);
 	uint32_t id = replaces ? replaces : next_id++;
-	if (has_default)
-		shell_tell("%s %u|%s|%s|%s|%s", quiet ? "notifyxq" : "notifyx", id, who, a, s[0] ? s : b, s[0] ? b : "");
-	else
-		shell_tell("%s %s|%s|%s|%s", quiet ? "notifyqh" : "notifyh", who, a, s[0] ? s : b, s[0] ? b : "");
+	/* A leading minus means that the id is for update/close only. */
+	shell_tell("%s %s%u|%s|%s|%s|%s", quiet ? "notifyxq" : "notifyx",
+		has_default ? "" : "-", id, who, a, s[0] ? s : b, s[0] ? b : "");
 	return sd_bus_reply_method_return(m, "u", id);
 }
 
@@ -205,6 +204,16 @@ static int method_invoke(sd_bus_message *m, void *userdata, sd_bus_error *error)
 	return sd_bus_reply_method_return(m, "");
 }
 
+static int method_dismiss(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	uint32_t id = 0;
+	int r = sd_bus_message_read(m, "u", &id);
+	if (r < 0)
+		return r;
+	emit_closed(id, 2);
+	return sd_bus_reply_method_return(m, "");
+}
+
 static int method_capabilities(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
 	return sd_bus_reply_method_return(m, "as", 2, "body", "actions");
@@ -229,6 +238,7 @@ static const sd_bus_vtable notifications_vtable[] = {
 static const sd_bus_vtable ztos_vtable[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("Invoke", "u", "", method_invoke, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Dismiss", "u", "", method_dismiss, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_VTABLE_END
 };
 
@@ -648,13 +658,14 @@ static void on_usr1(int sig)
 
 int main(int argc, char **argv)
 {
-	if (argc == 3 && !strcmp(argv[1], "--invoke")) {
-		/* one tap, from the shell: it must not block a frame on the bus */
+	if (argc == 3 && (!strcmp(argv[1], "--invoke") || !strcmp(argv[1], "--dismiss"))) {
+		/* A shell gesture must not block a frame on the bus. */
+		const char *method = !strcmp(argv[1], "--invoke") ? "Invoke" : "Dismiss";
 		sd_bus *caller = NULL;
 		int called = sd_bus_open_user(&caller);
 		if (called >= 0)
 			called = sd_bus_call_method(caller, "org.freedesktop.Notifications",
-				"/org/freedesktop/Notifications", "org.ztos.Notifications1", "Invoke",
+				"/org/freedesktop/Notifications", "org.ztos.Notifications1", method,
 				NULL, NULL, "u", (uint32_t)strtoul(argv[2], NULL, 10));
 		sd_bus_flush_close_unref(caller);
 		return called < 0;

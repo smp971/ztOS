@@ -36,7 +36,7 @@ Status updated **12 December 2026**.
 | GPU | Partial | Mali-G72 MC18 with Panfrost/GLES. A coherent private Mesa 26.2.6 bundle plus runtime-on policy stopped user-observed black frames during the accepted test. Kernel runtime-PM is not fully repaired. |
 | USB administration | Partial | CDC-NCM network/DHCP, SSH and USB serial console work. NCM traffic stalled during the call session; serial remained usable and rebinding the gadget restored the link. |
 | Internal storage | Works | Read-only base image with a separate 32 GiB ext4 writable overlay inside Android USERDATA; persistence tested. Settings has a storage page. |
-| Wi-Fi | Works | Association, saved connection and a Wi-Fi-bound HTTPS request tested. |
+| Wi-Fi and 4G failover | Works in the tested setup | HTTPS passed over Wi-Fi, over `rmnet0` after disconnecting Wi-Fi, and over the restored Wi-Fi connection. USB management stayed connected. |
 | Bluetooth | Partial | Controller, discovery, LG FP3 pairing and audio tested. Extended reconnection and playback reliability still need work. |
 | Speakers | Works, startup validation pending | User-confirmed media tones and interface audio. PipeWire capture failure isolation and saved-call-route protection are installed. |
 | Microphone | Works, startup validation pending | Local recording/playback physically confirmed. The microphone node is present after audio recovery; independent cold-start readiness still needs testing. |
@@ -44,7 +44,7 @@ Status updated **12 December 2026**.
 | Voice calls | Basic use accepted | Two-way SIM-call audio on earpiece and speaker, clear return to earpiece, and usable touch/proximity after hangup physically confirmed. Matched VSS startup and routing fixes are installed and persistent; cold boot, incoming calls and extended reliability still need acceptance. |
 | SMS | Unvalidated | The modem interface exposes SMS operations; end-to-end delivery has not been accepted. |
 | NFC | Works for tag reading | Physical NFC tag detection confirmed with the Crown initialization correction. |
-| S Pen | Partial | Repeated pen/finger use confirmed after the recovery fix. Pressure, docking and longer cold-start/reliability tests remain. |
+| S Pen | Partial | Repeated pen/finger use confirmed after the recovery fix. Devices and Services shows the driver's sample count and peak pressure. Pressure-sensitive drawing, docking and longer cold-start tests remain. |
 | Sensors | Partial | Live sensor streams, proximity and the Sensors app tested. The hub can still need a recovery-to-system cycle. |
 | Haptics | Works | Physical vibration and OSIAL requests confirmed. |
 | Notification LED | Works | Red, green and blue physically confirmed. |

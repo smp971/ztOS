@@ -14,9 +14,7 @@
  *   - a raw YUYV file replayed in a loop (--replay FILE [--size WxH] [--rate]);
  *   - any /dev/videoN that exists (--device), through the ordinary V4L2 mmap
  *     streaming path, waiting for the day a sensor driver lands.
- * Photos go to ~/Pictures/ztCamera as PNGs. Video records the frames the
- * viewfinder shows, raw (bgra, s=<w>x<h>); ffmpeg -f rawvideo turns them into
- * anything else.
+ * Photos go to ~/Pictures/ztCamera as PNGs; video goes there as silent MP4.
  *
  * Nothing here draws a window or handles a finger: ZrnMetroCore does. The
  * viewfinder is a texture quad drawn over the black page every frame, the
@@ -29,13 +27,16 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,8 +52,8 @@
 #define DIAL_SCALE	2
 #define DIAL_R		105	/* the arc's radius, inside it */
 #define FPS_MS		33	/* the scene is made at up to 30 fps */
-#define REC_FPS		15	/* what "video" writes, of the frames it is given */
-#define REC_MAX_BYTES	(48u << 20)	/* raw video stops itself at this size */
+#define REC_FPS		15
+#define REC_MAX_MS	120000
 #define N_CONTROLS	5
 #define ROLL_DIR	"ztCamera"	/* ~/Pictures/ztCamera, where captures go */
 
@@ -110,9 +111,6 @@ static struct {
 	double dial_angle;	/* where the finger is round the arc, degrees */
 	bool dial_drag;
 	uint32_t rec_start, rec_last_write;
-	size_t rec_bytes;
-	int rec_fd;
-	char rec_path[384];
 	uint32_t frames, fps_clock;
 	int fps;
 	char note[130];		/* the last thing worth a line at the bottom */
@@ -131,6 +129,7 @@ static double replay_rate = 15;
 static const char *device_path;
 
 static void note(const char *fmt, ...);
+static void record_stop(void);
 #include "raw-source.h"
 
 /* ---- where things sit, in points ----------------------------------------- */
@@ -375,6 +374,7 @@ static bool replay_open(const char *path, int w, int h, double rate) {
 static void v4l2_ready(int fd, void *data);
 
 static void source_start(enum source_kind want) {
+	record_stop();
 	source_stop();
 	switch (want) {
 	case SRC_RAW:
@@ -766,41 +766,9 @@ static void save_finish(void) {
 	note("saved %s", strrchr(save.path, '/') + 1);
 }
 
-static void record_start(void) {
-	time_t now = time(NULL);
-	struct tm tm;
-	localtime_r(&now, &tm);
-	snprintf(ui.rec_path, sizeof(ui.rec_path), "%s/VID_%02d%02d%02d_%02d%02d%02d.bgra",
-		roll_dir, tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday,
-		tm.tm_hour, tm.tm_min, tm.tm_sec);
-	ui.rec_fd = open(ui.rec_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-	if (ui.rec_fd < 0) {
-		note("cannot record: %s", strerror(errno));
-		return;
-	}
-	ui.recording = true;
-	ui.rec_start = ui.rec_last_write = zmc_now_ms();
-	ui.rec_bytes = 0;
-	zmc_haptic("heavy");
-	chrome_redraw_mark();
-}
+#include "video.h"
 
-static void record_stop(const char *why) {
-	if (!ui.recording) {
-		return;
-	}
-	ui.recording = false;
-	if (ui.rec_fd >= 0) {
-		close(ui.rec_fd);
-		ui.rec_fd = -1;
-	}
-	roll_scan();
-	note("%s %.1f MB — ffmpeg -f rawvideo -pix_fmt bgra -s %dx%d %s",
-		why ? why : "recorded", ui.rec_bytes / 1048576.0, src.w, src.h, ui.rec_path);
-	chrome_redraw_mark();
-}
-
-/* every new frame passes here: counted, and written out while recording */
+/* Every new preview frame passes here, including the developed sensor frames. */
 static void frame_arrived(void) {
 	ui.frames++;
 	uint32_t now = zmc_now_ms();
@@ -810,25 +778,7 @@ static void frame_arrived(void) {
 		ui.fps_clock = now;
 		chrome_redraw_mark();
 	}
-	if (ui.recording && now - ui.rec_last_write >= 1000 / REC_FPS) {
-		const uint8_t *data = cairo_image_surface_get_data(src.frame);
-		size_t left = (size_t)cairo_image_surface_get_stride(src.frame) * src.h;
-		while (left) {
-			ssize_t got = write(ui.rec_fd, data, left);
-			if (got < 0 && errno == EINTR) continue;
-			if (got <= 0) {
-				record_stop("recording failed");
-				return;
-			}
-			ui.rec_bytes += got;
-			data += got;
-			left -= got;
-		}
-		ui.rec_last_write = now;
-		if (ui.rec_bytes >= REC_MAX_BYTES) {
-			record_stop("cap reached");
-		}
-	}
+	if (ui.recording) record_frame(now);
 }
 
 /* ---- the controls' glyphs: line drawings, as the shell draws its own ------ */
@@ -1584,7 +1534,7 @@ static void dial_close(void) {
 static void capture_or_start(void) {
 	if (ui.mode == MODE_VIDEO) {
 		if (ui.recording) {
-			record_stop("recorded");
+			record_stop();
 		} else {
 			record_start();
 		}
@@ -1734,7 +1684,7 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	case HIT_VIDEO:
 		if (!off) {
 			if (ui.recording) {
-				record_stop("recorded");
+				record_stop();
 			}
 			ui.mode = ui.mode == MODE_PHOTO ? MODE_VIDEO : MODE_PHOTO;
 			zmc_haptic("tap");
@@ -1834,6 +1784,9 @@ static void tick(void) {
 			}
 		}
 	}
+	if (ui.recording && now - ui.rec_start >= REC_MAX_MS) {
+		record_stop();
+	}
 	if (ui.recording && now - ui.rec_start >= 1000) {
 		chrome_redraw_mark();	/* the clock in the corner */
 	}
@@ -1843,6 +1796,7 @@ static void tick(void) {
 	if (now - last_scene >= FPS_MS) {
 		last_scene = now;
 		save_finish();
+		record_finish(false);
 		if (src.kind == SRC_RAW) {
 			uint32_t was = raw.seq;
 			const char *why = raw_poll();
@@ -1874,14 +1828,17 @@ static void v4l2_ready(int fd, void *data) {
 		return;
 	}
 	if (b.index >= (unsigned)src.nbuf) return;
-	if (!(b.flags & V4L2_BUF_FLAG_ERROR) &&
+	bool valid = !(b.flags & V4L2_BUF_FLAG_ERROR) &&
 			b.bytesused >= src.stride * src.h &&
-			src.buf[b.index].len >= src.stride * src.h) {
+			src.buf[b.index].len >= src.stride * src.h;
+	if (valid) {
 		yuyv_frame((const uint8_t *)src.buf[b.index].start);
 	}
 	ioctl(fd, VIDIOC_QBUF, &b);
-	frame_arrived();
-	zmc_present();
+	if (valid) {
+		frame_arrived();
+		zmc_present();
+	}
 }
 
 /* ---- running ---------------------------------------------------------------- */
@@ -2029,7 +1986,8 @@ int main(int argc, char **argv) {
 		device_path = "/dev/video0";
 	}
 	int status = zmc_run(&camera, 0);
-	record_stop(NULL);
+	record_stop();
+	record_finish(true);
 	source_stop();
 	return status;
 }

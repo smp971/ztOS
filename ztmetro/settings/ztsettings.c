@@ -3317,6 +3317,26 @@ static double draw_power(cairo_t *cr) {
 	y = zmc_switch(cr, y, "Sleep the SoC when idle", app.sleepd_on, ACT_SLEEPD_TOGGLE);
 	y = zmc_field(cr, y, "Status", app.sleep_status);
 
+	struct timespec awake, since_boot;
+	if (clock_gettime(CLOCK_MONOTONIC, &awake) == 0 &&
+			clock_gettime(CLOCK_BOOTTIME, &since_boot) == 0) {
+		double slept = difftime(since_boot.tv_sec, awake.tv_sec) +
+			(since_boot.tv_nsec - awake.tv_nsec) / 1e9;
+		long seconds = (long)fmax(0, slept);
+		snprintf(detail, sizeof(detail), "%ld h %ld min %ld s",
+			seconds / 3600, seconds / 60 % 60, seconds % 60);
+		y = zmc_field(cr, y, "Kernel suspend time since boot", detail);
+	}
+	char irq[24];
+	read_sys_file("/sys/power/pm_wakeup_irq", irq, sizeof(irq));
+	y = zmc_field(cr, y, "Last wake IRQ", irq[0] ? irq : "Unavailable");
+	read_sys_file(hw_file(hw_battery(), "current_now"), bat_buf, sizeof(bat_buf));
+	long microamps;
+	if (sscanf(bat_buf, "%ld", &microamps) == 1) {
+		snprintf(detail, sizeof(detail), "%+.1f mA", microamps / 1000.0);
+		y = zmc_field(cr, y, "Battery current (instantaneous)", detail);
+	}
+
 	/* wake Waydroid for notifications (WoWLAN): on a push, thaw the container
 	 * to decode the notification, or leave it frozen until the next doze window */
 	y = zmc_switch(cr, y, "Wake Waydroid on push", app.wowlan_on, ACT_WOWLAN_TOGGLE);

@@ -669,6 +669,39 @@ static void raw_draw(void) {
 	glUseProgram(old);
 }
 
+/* Read the developed texture upright, with the same orientation as preview. */
+static cairo_surface_t *raw_read_surface(bool front) {
+	int w = raw.out_w, h = raw.out_h;
+	if (!raw.fbo || w <= 0 || h <= 0) return NULL;
+	uint8_t *px = malloc((size_t)w * h * 4);
+	if (!px) return NULL;
+	cairo_surface_t *sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, h, w);
+	if (cairo_surface_status(sf) != CAIRO_STATUS_SUCCESS) {
+		cairo_surface_destroy(sf);
+		free(px);
+		return NULL;
+	}
+	GLint old_fbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, raw.fbo);
+	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	glBindFramebuffer(GL_FRAMEBUFFER, old_fbo);
+	cairo_surface_flush(sf);
+	uint8_t *d = cairo_image_surface_get_data(sf);
+	int stride = cairo_image_surface_get_stride(sf);
+	for (int y = 0; y < w; y++) {
+		uint32_t *row = (uint32_t *)(d + (size_t)y * stride);
+		int u = front ? w - 1 - y : y;
+		for (int x = 0; x < h; x++) {
+			const uint8_t *s = px + ((size_t)(h - 1 - x) * w + u) * 4;
+			row[x] = 0xff000000u | (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2];
+		}
+	}
+	cairo_surface_mark_dirty(sf);
+	free(px);
+	return sf;
+}
+
 /*
  * A photo: the sensor at full size for a moment, developed by the same shaders,
  * upright, the front mirrored as in the viewfinder. Falls back to the preview's size if the full mode gives no frame. Returns a new
@@ -720,34 +753,7 @@ static cairo_surface_t *raw_capture(void) {
 	}
 	raw_develop();
 	raw.drawn = 0;
-	int w = raw.info.w, h = raw.info.h;
-	uint8_t *px = malloc((size_t)w * h * 4);
-	cairo_surface_t *sf = px ? cairo_image_surface_create(CAIRO_FORMAT_ARGB32, h, w) : NULL;
-	if (px && cairo_surface_status(sf) == CAIRO_STATUS_SUCCESS) {
-		GLint old_fbo = 0;
-		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
-		glBindFramebuffer(GL_FRAMEBUFFER, raw.fbo);
-		glPixelStorei(GL_PACK_ALIGNMENT, 4);
-		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
-		glBindFramebuffer(GL_FRAMEBUFFER, old_fbo);
-		uint8_t *d = cairo_image_surface_get_data(sf);
-		int st = cairo_image_surface_get_stride(sf);
-		cairo_surface_flush(sf);
-		/* the same mapping as raw_draw: screen row y is the frame's u, screen column x its v */
-		for (int y = 0; y < w; y++) {
-			uint32_t *row = (uint32_t *)(d + (size_t)y * st);
-			int u = front ? w - 1 - y : y;
-			for (int x = 0; x < h; x++) {
-				const uint8_t *s = px + ((size_t)(h - 1 - x) * w + u) * 4;
-				row[x] = 0xff000000u | (uint32_t)s[0] << 16 | (uint32_t)s[1] << 8 | s[2];
-			}
-		}
-		cairo_surface_mark_dirty(sf);
-	} else if (sf) {
-		cairo_surface_destroy(sf);
-		sf = NULL;
-	}
-	free(px);
+	cairo_surface_t *sf = raw_read_surface(front);
 	if (full) {	/* back to the viewfinder */
 		raw_say(front ? "front" : "rear");
 		raw_images_free();

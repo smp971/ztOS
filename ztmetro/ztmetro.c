@@ -545,6 +545,7 @@ struct touch_point {
 	bool moved;
 	double scroll0;
 	int index;		/* nav button, key, tile or list row it went down on */
+	uint64_t shade_note;	/* notification under the finger when a shade gesture began */
 	bool long_pressed;
 	/* on Start and the app list */
 	bool on_list;
@@ -896,10 +897,13 @@ struct zt_server {
 	/* which quick action is in each of the action centre's eight places */
 	int quick[8];
 	/* notifications: a banner as each arrives, and the list in the action centre */
+	uint64_t note_serial;
 	struct {
 		char app[32], title[48], text[200];
 		char who[96];		/* whose it is, as the sender said (note_key) */
-		uint32_t nid;		/* ztnotifyd's id, when a tap is to reach its sender */
+		uint32_t nid;		/* ztnotifyd's id, including notifications with no action */
+		bool default_action;
+		uint64_t serial;
 		time_t at;
 		bool expanded;		/* tapped in the action centre: all of its text */
 	} notes[MAX_NOTES];
@@ -12677,10 +12681,28 @@ static void note_remove(struct zt_server *server, int i) {
 }
 
 /* A tap on a notification whose sender offered to open: it hears of it. */
-static void note_invoke(uint32_t nid) {
+static void note_command(const char *action, uint32_t nid) {
 	char id[16];
 	snprintf(id, sizeof(id), "%u", nid);
-	run_detached("ztnotifyd", "--invoke", id, NULL);
+	run_detached("ztnotifyd", action, id, NULL);
+}
+
+static void note_invoke(uint32_t nid) {
+	note_command("--invoke", nid);
+}
+
+static void note_dismiss(struct zt_server *server, int i) {
+	if (server->notes[i].nid) {
+		note_command("--dismiss", server->notes[i].nid);
+	}
+	note_remove(server, i);
+}
+
+static int note_find_serial(struct zt_server *server, uint64_t serial) {
+	for (int i = 0; serial && i < server->n_notes; i++) {
+		if (server->notes[i].serial == serial) return i;
+	}
+	return -1;
 }
 
 static void shade_activate(struct zt_server *server, int index) {
@@ -12807,6 +12829,9 @@ static void shade_activate(struct zt_server *server, int index) {
 		launch_cmd(server, "crown-nfc");
 		break;
 	case 8: /* CLEAR ALL */
+		for (int i = 0; i < server->n_notes; i++) {
+			if (server->notes[i].nid) note_command("--dismiss", server->notes[i].nid);
+		}
 		server->n_notes = 0;
 		server->notes_dirty = true;
 		server->note_scroll = 0;
@@ -12824,7 +12849,7 @@ static void shade_activate(struct zt_server *server, int index) {
 		break;
 	default:
 		if (index >= 20 && index - 20 < server->n_notes) {
-			if (server->notes[index - 20].nid) {
+			if (server->notes[index - 20].default_action) {
 				/* its sender opens it */
 				note_invoke(server->notes[index - 20].nid);
 				note_remove(server, index - 20);
@@ -14957,13 +14982,18 @@ static int toast_hide(void *data) {
 /* An update that should not alert (a download's progress): the app's note with
  * this title changes in place, or a new one is kept; no sound, banner or buzz. */
 static void shade_notes_changed(struct zt_server *server);
-static void note_quiet(struct zt_server *server, const char *who, const char *app, const char *title, const char *text) {
+static void note_quiet(struct zt_server *server, uint32_t nid, bool default_action,
+		const char *who, const char *app, const char *title, const char *text) {
 	int i = 0;
-	while (i < server->n_notes && (strcmp(server->notes[i].app, app) || strcmp(server->notes[i].title, title)))
+	while (i < server->n_notes && (nid || server->notes[i].nid ||
+			strcmp(server->notes[i].app, app) || strcmp(server->notes[i].title, title)))
 		i++;
 	if (i == server->n_notes) {
 		memmove(&server->notes[1], &server->notes[0], sizeof(server->notes[0]) * (MAX_NOTES - 1));
 		memset(&server->notes[0], 0, sizeof(server->notes[0]));
+		server->notes[0].serial = ++server->note_serial;
+		server->notes[0].nid = nid;
+		server->notes[0].default_action = default_action;
 		i = 0;
 		snprintf(server->notes[0].app, sizeof(server->notes[0].app), "%s", app);
 		snprintf(server->notes[0].title, sizeof(server->notes[0].title), "%s", title);
@@ -15033,6 +15063,7 @@ static void note_add_from(struct zt_server *server, const char *who, const char 
 	memmove(&server->notes[1], &server->notes[0], sizeof(server->notes[0]) * (MAX_NOTES - 1));
 	server->notes_dirty = true;
 	memset(&server->notes[0], 0, sizeof(server->notes[0]));
+	server->notes[0].serial = ++server->note_serial;
 	snprintf(server->notes[0].app, sizeof(server->notes[0].app), "%s", app);
 	snprintf(server->notes[0].title, sizeof(server->notes[0].title), "%s", title);
 	snprintf(server->notes[0].text, sizeof(server->notes[0].text), "%s", text);
@@ -15058,12 +15089,13 @@ static void note_add_from(struct zt_server *server, const char *who, const char 
 
 /* notifyx: one notification by its sender's id. A new message for it moves it to
  * the top and alerts; a quiet one changes it where it is. */
-static void note_by_id(struct zt_server *server, uint32_t nid, bool quiet, const char *who,
+static void note_by_id(struct zt_server *server, uint32_t nid, bool default_action, bool quiet, const char *who,
 		const char *app, const char *title, const char *text) {
 	int i = 0;
 	while (i < server->n_notes && server->notes[i].nid != nid)
 		i++;
 	if (i < server->n_notes && quiet) {
+		server->notes[i].default_action = default_action;
 		snprintf(server->notes[i].title, sizeof(server->notes[i].title), "%s", title);
 		snprintf(server->notes[i].text, sizeof(server->notes[i].text), "%s", text);
 		server->notes_dirty = true;
@@ -15079,16 +15111,11 @@ static void note_by_id(struct zt_server *server, uint32_t nid, bool quiet, const
 		note_remove(server, i);
 	}
 	if (quiet) {
-		note_quiet(server, who, app, title, text);
-		for (i = 0; i < server->n_notes; i++) {
-			if (!server->notes[i].nid && !strcmp(server->notes[i].app, app) && !strcmp(server->notes[i].title, title)) {
-				server->notes[i].nid = nid;
-				break;
-			}
-		}
+		note_quiet(server, nid, default_action, who, app, title, text);
 	} else {
 		note_add_from(server, who, app, title, text);
 		server->notes[0].nid = nid;
+		server->notes[0].default_action = default_action;
 	}
 }
 
@@ -16820,7 +16847,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	if (server->toast_y > 0.5f && y < TOAST_H && in_area) {
 		/* a finger on a notification's banner puts it away, and opens it
 		 * if its sender can (behind the lock, it stays in the list) */
-		if (!g_sys_toast[0] && !server->locked && server->n_notes > 0 && server->notes[0].nid) {
+		if (!g_sys_toast[0] && !server->locked && server->n_notes > 0 && server->notes[0].default_action) {
 			note_invoke(server->notes[0].nid);
 			note_remove(server, 0);
 		}
@@ -16900,6 +16927,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 			}
 		}
 		p->index = !on_panel ? -1 : panel_x < 0 && server->orient != 0 ? 10 : shade_hit(server, panel_x, panel_y);
+		if (p->index >= 20) p->shade_note = server->notes[p->index - 20].serial;
 		server->shade_pressed = p->index;
 		if (p->index >= 0 && p->index < 8) {
 			shade_tile_press(server, p->index, panel_x, panel_y);
@@ -16921,6 +16949,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 			/* a finger on a list that is coasting stops it, and is not a tap */
 			server->note_v = 0;
 			p->index = -1;
+			p->shade_note = 0;
 			server->shade_pressed = -1;
 		}
 		damage(server);
@@ -17391,6 +17420,12 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 			}
 		}
 		if (p->moved && p->on_list && p->axis == 0) {
+			/* Compare in the panel's frame, where its rows run along x. */
+			if (p->shade_note && fabs(x - p->x0) > 1.4 * fabs(y - p->y0)) {
+				p->axis = 3;
+				server->shade_pressed = -1;
+				break;
+			}
 			/* Over the notifications a drag scrolls them. Only one that
 			 * goes up when they are already at their end is the panel
 			 * being pushed away (or when they all fit: nothing to scroll). */
@@ -17405,6 +17440,7 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 				p->axis = 2;
 			}
 		}
+		if (p->axis == 3) break;
 		if (p->moved && p->axis == 1) {
 			p->index = -1;		/* it became a scroll */
 			server->shade_pressed = -1;
@@ -17796,8 +17832,19 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 			p->holding = false;
 			server->moving = true;
 			server->physics_ms = now_ms();
-		} else if (!cancelled && !p->moved) {
-			if (server->shade_open && p->index >= 0) {
+		} else if (p->axis == 3) {
+			double threshold = fmin(80.0, server->width * 0.22);
+			int row = note_find_serial(server, p->shade_note);
+			if (!cancelled && row >= 0 && fabs(p->x - p->x0) >= threshold) {
+				note_dismiss(server, row);
+				hap(server, HAP_TICK, HG_SYSTEM);
+				draw_shade(server);
+			}
+		} else if (!cancelled && !p->moved && server->shade_open) {
+			if (p->shade_note) {
+				int row = note_find_serial(server, p->shade_note);
+				if (row >= 0) shade_activate(server, 20 + row);
+			} else if (p->index >= 0) {
 				shade_activate(server, p->index);
 			}
 		} else if (p->moved) {
@@ -19217,10 +19264,10 @@ static void ctl_command(struct zt_server *server, char *line) {
 		char *bar = strchr(line + 8, '|'), *second = bar ? strchr(bar + 1, '|') : NULL;
 		if (second) {
 			*bar = *second = 0;
-			note_quiet(server, "", line + 8, bar + 1, second + 1);
+			note_quiet(server, 0, false, "", line + 8, bar + 1, second + 1);
 		}
 	} else if (strncmp(line, "notifyx ", 8) == 0 || strncmp(line, "notifyxq ", 9) == 0) {
-		/* notifyx ID|WHO|APP|TITLE|TEXT, from ztnotifyd: see note_by_id */
+		/* notifyx ID|WHO|APP|TITLE|TEXT: a negative id has no default action. */
 		bool quiet = line[7] == 'q';
 		char *num = line + (quiet ? 9 : 8);
 		char *who = strchr(num, '|'), *app = who ? strchr(who + 1, '|') : NULL;
@@ -19231,7 +19278,9 @@ static void ctl_command(struct zt_server *server, char *line) {
 			*app++ = 0;
 			*title++ = 0;
 			*text++ = 0;
-			note_by_id(server, (uint32_t)strtoul(num, NULL, 10), quiet, who, app, title, text);
+			bool action = num[0] != '-';
+			uint32_t nid = (uint32_t)strtoul(num + !action, NULL, 10);
+			if (nid) note_by_id(server, nid, action, quiet, who, app, title, text);
 		}
 	} else if (strncmp(line, "notifyclose ", 12) == 0) {
 		uint32_t nid = (uint32_t)strtoul(line + 12, NULL, 10);
@@ -19256,7 +19305,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 			*title++ = 0;
 			*text++ = 0;
 			if (quiet) {
-				note_quiet(server, who, app, title, text);
+				note_quiet(server, 0, false, who, app, title, text);
 			} else {
 				note_add_from(server, who, app, title, text);
 			}

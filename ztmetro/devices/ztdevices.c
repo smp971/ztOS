@@ -684,6 +684,18 @@ static const char *crown_sd_status(void) {
 
 /* unit: the service or module behind it, whose page a tap opens.
  * radio: 1 Wi-Fi, 2 Bluetooth, switched on and off from the row. */
+static const char *crown_spen_status(void) {
+	static char detail[128];
+	char pressure[24] = "", samples[24] = "";
+	zmc_read_file("/sys/module/crown_spen/parameters/max_pressure_seen", pressure, sizeof(pressure));
+	zmc_read_file("/sys/module/crown_spen/parameters/samples", samples, sizeof(samples));
+	unsigned peak;
+	unsigned long count;
+	if (sscanf(pressure, "%u", &peak) != 1 || sscanf(samples, "%lu", &count) != 1) return NULL;
+	snprintf(detail, sizeof(detail), "Peak pressure %u / 4095, %lu samples since driver load", peak, count);
+	return detail;
+}
+
 static const struct device {
 	const char *what, *paths[4], *missing, *unit;
 	int radio;
@@ -738,7 +750,8 @@ static const struct device crown_devices[] = {
 	{ "Flashlight", { "/sys/class/leds/white:torch" }, "torch driver not loaded", "crown-torch.service" },
 	{ "NFC", { "/sys/module/crown_nfc" }, "NFC transport not loaded", "crown-nfc.service", .present = "tag reader driver available" },
 	{ "S Pen", { NULL }, "digitizer not registered", "crown-spen.service",
-	  .pattern = "/sys/class/input/event*/device/name", .match = "Crown S Pen W9018" },
+	  .pattern = "/sys/class/input/event*/device/name", .match = "Crown S Pen W9018",
+	  .status = crown_spen_status },
 	{ "microSD", { NULL }, "card reader not loaded", "media-sdcard.mount", .status = crown_sd_status },
 	{ "Real-time clock", { NULL }, "RTC driver not loaded", "crown-rtc.service",
 	  .pattern = "/sys/class/rtc/rtc*/name", .match = "platform crown-exynos9810-rtc", .present = "RTC ready; awake alarms available" },
