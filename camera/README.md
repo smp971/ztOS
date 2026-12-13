@@ -39,7 +39,9 @@ PNGs at the sensor's still resolution.
 Camera releases the sensor when the screen goes dark, while the lock screen
 is visible, and when its window moves to the background. An in-progress
 recording closes and saves the frames already captured. Returning to Camera
-reopens the selected source.
+reopens the selected source. Camera drops its EGL context and buffers when
+unfocused and reconstructs them on return. The compositor can retain the last
+frame for window transitions.
 
 Build with `BUILD_CROWN_CAMERA=1` in `media/build.sh` using the flashed
 kernel's own build inputs and exports. When extending a matched Note9 kit,

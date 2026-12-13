@@ -1923,10 +1923,14 @@ static void arrived(int page) {
 static void activation_changed(bool active) {
 	if (!camera_ready) return;
 	/* A hidden window may not get another frame to finish its animation. */
-	if (!active && source_running) {
-		resume_source = src.kind;
+	if (!active) {
+		if (source_running) resume_source = src.kind;
 		record_stop();
 		source_stop();
+		raw_reset_gpu();
+		g_clear_pointer(&src.frame, cairo_surface_destroy);
+		g_clear_pointer(&scratch, cairo_surface_destroy);
+		g_clear_pointer(&prev, cairo_surface_destroy);
 		ui.timer_left = -1;
 		ui.focusing = ui.focused = false;
 		chrome_redraw_mark();
@@ -1942,6 +1946,7 @@ static const struct zmc_app camera = {
 	.render = render, .back = back, .arrived = arrived, .overlay = overlay,
 	.touch = touch, .fixed = true, .overlay_above_header = true,
 	.activation_changed = activation_changed,
+	.release_gpu_when_inactive = true,
 };
 
 /* ---- one picture of it all, with no display at all -------------------------- */

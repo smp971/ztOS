@@ -105,6 +105,8 @@ struct zmc_app {
 	bool crown_shm;
 	/* Optional fixed overlay for the shared-memory renderer, in window points. */
 	void (*paint_overlay)(cairo_t *cr, int page);
+	/* Release EGL while hidden. activation_changed must first drop app-owned GPU objects. */
+	bool release_gpu_when_inactive;
 };
 
 struct zmc_buffer {

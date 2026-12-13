@@ -2334,6 +2334,7 @@ static int present_list(int scale) {
 /* A GPU frame samples cached page textures. Cairo only runs when the app
  * changes a page, never to copy, rotate or scale it on each motion frame. */
 static uint32_t gpu_retry_at;
+static bool gpu_suspended;
 static void present_gpu(uint32_t ms) {
 	static int frames;
 	if (frames < 3) {
@@ -2587,6 +2588,15 @@ static void present(void) {
 		 * frame comes once it is all taken, at the new size */
 		zmc.dirty = true;
 		return;
+	}
+	if (gpu_suspended) {
+		if (!zmc.active) return;
+		if (!zmg_init(zmc.display, zmc.surface, zmc.width, zmc.height, zmc.scale)) {
+			gpu_retry_at = now_ms() + 500;
+			return;
+		}
+		gpu_suspended = false;
+		gpu_retry_at = 0;
 	}
 	theme_check();
 	if (zmc.frame) {
@@ -3655,6 +3665,17 @@ static void xdg_toplevel_configure(void *data, struct xdg_toplevel *xdg_toplevel
 	zmc.active = active;	/* apps pause what they hold when they lose the front */
 	if (changed && zmc.configured && zmc.app->activation_changed)
 		zmc.app->activation_changed(active);
+	if (changed && !active && zmc.app->release_gpu_when_inactive) {
+		gpu_retry_at = 0;
+		if (zmg_ready()) {
+			if (zmc.frame) {
+				wl_callback_destroy(zmc.frame);
+				zmc.frame = NULL;
+			}
+			zmg_fini();
+			gpu_suspended = true;
+		}
+	}
 	if (width > 0 && height > 0) {
 		if (!zmc.configured) {
 			/* nothing drawn yet: the first page is laid out at this size */

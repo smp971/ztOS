@@ -118,6 +118,16 @@ static void raw_close(void) {
 	}
 }
 
+/* The compositor-facing context is being destroyed. Its GL names no longer
+ * identify our buffers on the next activation. */
+static void raw_reset_gpu(void) {
+	memset(raw.tex, 0, sizeof(raw.tex));
+	raw.upload_tex = raw.out_tex = raw.fbo = 0;
+	raw.out_w = raw.out_h = 0;
+	raw.prog = raw.disp = 0;
+	raw.drawn = 0;
+}
+
 static bool raw_say(const char *cmd) {
 	return raw.fd >= 0 && write(raw.fd, cmd, strlen(cmd)) == (ssize_t)strlen(cmd);
 }
