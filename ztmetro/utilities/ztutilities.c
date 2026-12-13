@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <glib.h>
@@ -145,17 +146,24 @@ static bool back(void) {
 		return true;
 	}
 	zmc_go(MAIN, -1);
+	if (selected == GALLERY) {
+		zmc_list_lock(true);
+		gallery_leave_photo();
+		zmc_list_lock(false);
+	}
 	return true;
 }
 
-static void clock_activation(bool active) {
+static void activation_changed(bool active) {
 	if (selected == CLOCK) {
 		zmc_every(active ? 1000 : 0, active ? zmc_redraw : NULL);
 	}
+	if (selected == GALLERY && active) gallery_dispatch();
 }
 
 static void arrived(int page) {
-	if (selected == CLOCK && zmc.active) clock_activation(true);
+	if (selected == CLOCK && zmc.active) activation_changed(true);
+	if (selected == GALLERY) gallery_dispatch();
 }
 
 static const char *const selectors[] = {"calculator", "calendar", "clock", "notes", "gallery"};
@@ -179,7 +187,7 @@ int main(int argc, char **argv) {
 	struct zmc_app app = {
 		.app_id = ids[i], .title = titles[i], .caps = "ztOS",
 		.render = render, .activate = activate, .back = back, .text = typed, .arrived = arrived,
-		.activation_changed = clock_activation, .crown_shm = true
+		.activation_changed = activation_changed, .crown_shm = true
 	};
 	if (selected == CALENDAR || selected == NOTES) {
 		store_open(selected == CALENDAR ? "calendar.ini" : "notes.ini");
@@ -190,14 +198,17 @@ int main(int argc, char **argv) {
 	} else if (selected == CLOCK) {
 		alarm_time = g_string_new(NULL);
 		clock_reload();
-	} else if (selected == GALLERY) {
-		gallery_reload();
-		if (argc > 2 && argv[2][0] != '-') gallery_open_path(argv[2]);
 	}
 	if (argc == 4 && !strcmp(argv[2], "--render")) {
+		if (selected == GALLERY) gallery_prepare_render();
 		zmc.width = 411;
 		zmc.scale = 2;
 		return zmc_render_png(&app, MAIN, 777, argv[3]);
 	}
-	return zmc_run(&app, selected == GALLERY && gallery_image ? DETAILS : MAIN);
+	if (selected == GALLERY) {
+		gallery_start();
+		if (argc > 2 && argv[2][0] != '-') gallery_open_path(argv[2]);
+		gallery_dispatch();
+	}
+	return zmc_run(&app, selected == GALLERY && gallery_path ? DETAILS : MAIN);
 }
