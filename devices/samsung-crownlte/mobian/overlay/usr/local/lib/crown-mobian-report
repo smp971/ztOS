@@ -25,9 +25,4 @@ if [ "$attempt" = 15 ] && ! pgrep -u 1000 -x phosh >/dev/null; then
     journalctl -b -u phosh.service -n 12 -o cat --no-pager |
         while IFS= read -r line; do report "Phosh: $line"; done
 fi
-for node in /sys/class/input/event*; do
-    [ -r "$node/device/name" ] || continue
-    [ "$(cat "$node/device/name")" = s6sy761 ] || continue
-    report "Touchscreen registered at /dev/$(basename "$node")"
-    break
-done
+/bin/sh /usr/local/lib/crown-mobian-touch userspace

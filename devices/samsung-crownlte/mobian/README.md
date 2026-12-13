@@ -39,6 +39,12 @@ serial device. A systemd timer requests a normal restart at 135 seconds, and
 the initramfs also schedules a 155-second fallback. Any changes made in Mobian
 during this RAM test are volatile.
 
+The touchscreen check runs in the initramfs and in the Mobian session. It
+reports the Y771 device-tree binding, I²C driver, evdev node and userspace
+classification separately. Keep ACPM enabled when testing the Y771 rails.
+The earlier `initcall_blacklist=s9p_acpm_init` profile is useful for isolating
+boot and graphics and disables the kernel path used for touch power recovery.
+
 The first SM-N960F test reached Mobian's arm64 systemd as PID 1 with the
 storage read-only. The journal ended during early systemd initialization.
 The same Mobian userspace started its base services as a systemd container
@@ -49,3 +55,22 @@ services and ran both Phoc and Phosh on DRM `card0`. The serial log identified
 Debian 13, `mobian-phosh-base` 0.5.3, and PID 1 as systemd. The reboot timer
 fired at 135 seconds and ztOS returned. This run isolated the ACPM startup
 path. The probe did not report a Y771 input device, so touch remains pending.
+
+## Building a Debian ztMETRO probe
+
+`build-ztmetro.sh` builds ztMETRO against a private libdrm, Pixman and wlroots
+prefix and renders sample screens offscreen. Use an isolated Debian Trixie
+build environment with the C compiler, Meson, Ninja, pkg-config, and the DRM,
+GBM, EGL, libinput, libseat, Cairo, Pango and librsvg development libraries.
+Use the Trixie backports for Wayland, wayland-protocols and libxkbcommon.
+The tested source combination is libdrm 2.4.134, Pixman 0.46.4 and wlroots 0.20.2.
+
+```sh
+bash devices/samsung-crownlte/mobian/build-ztmetro.sh \
+  /src/libdrm-2.4.134 /src/pixman-0.46.4 /src/wlroots-0.20.2 /tmp/ztmetro-trixie
+```
+
+The executable lands in `bin/`, its private libraries in `prefix/lib/`, and
+the offscreen renders in `screens/`. The build and sample screens were verified
+in an isolated Debian Trixie x86-64 environment. Native AArch64 runtime, DRM
+input and the Crown phone services still need testing in Mobian.
