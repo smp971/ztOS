@@ -33,6 +33,22 @@ The private Mesa compatibility bundle also remains separate; a new rootfs must
 receive the validated graphics policy before being accepted on the test phone.
 Do not install an S9 BOOT image or treat a green CI result as hardware acceptance.
 
+## Accepting a build on hardware
+
+Each CI image includes `/etc/ztos/crownlte-build.json` with the source commit,
+repository, workflow run and attempt from `BUILD-INFO.json`. On the phone, run
+`sudo python3 scripts/crownlte-acceptance.py --build-info BUILD-INFO.json` to
+collect a local report. It fingerprints the installed BOOT partition and matched
+hardware kit and records the boot ID and failed-service count.
+
+Record `/proc/sys/kernel/random/boot_id` before the cold-boot test and pass it
+with `--previous-boot-id`. Use `--observed CHECK=pass` or `--observed CHECK=fail`
+for each physical result. The `--help` output lists the checks. `--require-accepted`
+returns an error unless the build matches, the boot ID changed, the fingerprints
+are available, services are healthy and every physical check passed. Keep the
+report beside the build metadata. An older image without the embedded build
+identity can still be diagnosed and will produce a pending report.
+
 ## Private BOOT build
 
 The reusable `build-note9-boot.yml` workflow builds the kernel, uniLoader and

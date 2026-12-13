@@ -123,7 +123,7 @@ jobs:
           sudo mount --make-rprivate /
       - name: Build and verify Crown system image
         run: |
-          sudo --preserve-env=CROWN_BUILD_ROOT,CROWN_ARTIFACTS,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_RUN_ID \
+          sudo --preserve-env=CROWN_BUILD_ROOT,CROWN_ARTIFACTS,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT \
             bash scripts/ci/build-crownlte-root.sh
       - name: Upload Note9 system image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -44,7 +44,8 @@ def sha(path):
     with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 info={'device':'samsung-crownlte','model':'SM-N960F','version':(repo/'VERSION').read_text().strip(),
       'source_commit':os.environ.get('GITHUB_SHA'),'repository':os.environ.get('GITHUB_REPOSITORY'),
-      'workflow_run':os.environ.get('GITHUB_RUN_ID'),'architecture':'aarch64',
+      'workflow_run':os.environ.get('GITHUB_RUN_ID'),'workflow_attempt':os.environ.get('GITHUB_RUN_ATTEMPT'),
+      'architecture':'aarch64',
       'artifact_kind':'experimental-userspace-rootfs','root_image_bytes':10737418240,
       'root_image_sha256':(work/'crownlte-root.sha256').read_text().split()[0],
       'arch_input_sha256':sha(work/'rootfs-inputs/alarm.tar.gz'),

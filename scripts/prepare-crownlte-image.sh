@@ -12,6 +12,16 @@ mount -o loop,rw "$IMAGE" "$R"
 DEVSRC="$REPO/devices/samsung-crownlte"
 ch() { chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8 "$@"; }
 . "$DEVSRC/layer.sh"
+if [ -n "${GITHUB_SHA:-}" ]; then
+    python3 - "$R/etc/ztos/crownlte-build.json" <<'PY'
+import json, os, sys
+from pathlib import Path
+
+identity = {'source_commit': os.environ['GITHUB_SHA'], 'repository': os.environ['GITHUB_REPOSITORY'],
+            'workflow_run': os.environ['GITHUB_RUN_ID'], 'workflow_attempt': os.environ['GITHUB_RUN_ATTEMPT']}
+Path(sys.argv[1]).write_text(json.dumps(identity, indent=2) + '\n')
+PY
+fi
 # DrvFS checkouts can report 0777 for tracked overlay files and directories.
 # Normalize the generated Linux image, preserving sticky temporary directories.
 find "$R" -xdev -type d -perm /0022 ! -perm -1000 -exec chmod go-w {} +
